@@ -1,27 +1,27 @@
-#!/bin/bash
-
+#!/usr/bin/env bash
 set -ouex pipefail
 
-# Copy the contents of system_files/ of the git repo to /
+# 1. Copy image-managed overlay files from system_files/ onto /
 cp -avf "/ctx/system_files"/. /
 
-### Install packages
+# 2. Ensure the Nika runtime directory exists for future Linux PS2/PSP builds
+install -d -m 0755 /usr/libexec/nika/runtimes
 
-# Packages can be installed from any enabled yum repo on the image.
-# RPMfusion repos are available by default in ublue main images
-# List of rpmfusion packages can be found here:
-# https://mirrors.rpmfusion.org/mirrorlist?path=free/fedora/updates/43/x86_64/repoview/index.html&protocol=https&redirect=1
+# 3. Install scx-tools / scx-scheds only if the base image doesn't already ship them
+missing_pkgs=()
+for pkg in scx-tools scx-scheds; do
+    if ! rpm -q "${pkg}" >/dev/null 2>&1; then
+        missing_pkgs+=("${pkg}")
+    fi
+done
 
-# this installs a package from fedora repos
-dnf5 install -y tmux
+if (( ${#missing_pkgs[@]} > 0 )); then
+    dnf5 -y copr enable bieszczaders/kernel-cachyos-addons
+    dnf5 -y install "${missing_pkgs[@]}"
+    dnf5 -y copr disable bieszczaders/kernel-cachyos-addons || true
+fi
 
-# Use a COPR Example:
-#
-# dnf5 -y copr enable ublue-os/staging
-# dnf5 -y install package
-# Disable COPRs so they don't end up enabled on the final image:
-# dnf5 -y copr disable ublue-os/staging
-
-#### Example for enabling a System Unit File
-
+# 4. Enable system services (nika-aotd waits until /usr/libexec/nika/nika-aotd exists)
 systemctl enable podman.socket
+systemctl enable scx_loader.service
+systemctl enable nika-aotd.service

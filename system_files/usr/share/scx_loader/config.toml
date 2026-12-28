@@ -1,0 +1,20 @@
+# Empty default_sched keeps the standard kernel scheduler active until Nika switches profile.
+default_sched = ""
+default_mode = "Auto"
+
+[scheds.scx_lavd]
+auto_mode = ["--autopilot", "--pinned-slice-us", "500"]
+gaming_mode = ["--performance", "--pinned-slice-us", "500"]
+lowlatency_mode = ["--performance", "--pinned-slice-us", "500"]
+powersave_mode = ["--powersave", "--pinned-slice-us", "500"]
+
+[scheds.scx_bpfland]
+lowlatency_mode = ["-m", "performance"]
+powersave_mode = ["-s", "20000", "-m", "powersave"]
+server_mode = ["-s", "20000"]
+
+[scheds.scx_rusty]
+auto_mode = []
+gaming_mode = []
+lowlatency_mode = []
+powersave_mode = []

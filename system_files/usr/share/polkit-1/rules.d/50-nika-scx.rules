@@ -1,0 +1,6 @@
+// Allow admin (wheel) users to switch sched_ext schedulers via scxctl / scx_loader.
+polkit.addRule(function (action, subject) {
+    if (action.id.indexOf("org.scx.") === 0 && subject.isInGroup("wheel")) {
+        return polkit.Result.YES;
+    }
+});

@@ -1,0 +1,20 @@
+[Unit]
+Description=Nika AOT Hardware Profiler and Runtime Optimizer
+Documentation=https://github.com/Kevin06055/Nika
+After=multi-user.target scx_loader.service
+Wants=scx_loader.service
+# Stays inactive cleanly until the compiled nika-aotd binary is added.
+ConditionPathExists=/usr/libexec/nika/nika-aotd
+
+[Service]
+Type=simple
+ExecStart=/usr/libexec/nika/nika-aotd
+Restart=on-failure
+RestartSec=3
+
+NoNewPrivileges=true
+ProtectHome=read-only
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target
