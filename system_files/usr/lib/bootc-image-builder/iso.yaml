@@ -1,0 +1,14 @@
+# Container-native ISO contract v0.1.0
+# Consumed by ublue-os/titanoboa at build time from inside the container image.
+label: "Nika-OS-Live"
+
+grub2:
+  default: 0
+  timeout: 10
+  entries:
+    - name: "Install / Try Nika OS"
+      linux: "/images/pxeboot/vmlinuz quiet rhgb root=live:CDLABEL=Nika-OS-Live enforcing=0 rd.live.image"
+      initrd: "/images/pxeboot/initrd.img"
+    - name: "Nika OS (Basic Graphics)"
+      linux: "/images/pxeboot/vmlinuz quiet rhgb root=live:CDLABEL=Nika-OS-Live enforcing=0 rd.live.image nomodeset"
+      initrd: "/images/pxeboot/initrd.img"
