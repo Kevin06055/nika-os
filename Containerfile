@@ -3,6 +3,38 @@ FROM scratch AS ctx
 COPY build_files /
 COPY system_files /system_files
 
+# Build the AOT tuner in a Fedora 45 builder stage so its glibc matches Bazzite's.
+FROM quay.io/fedora/fedora:45 AS aot-builder
+
+RUN dnf -y install --setopt=install_weak_deps=False \
+        cargo \
+        rust \
+        gcc \
+        pkgconf-pkg-config \
+    && dnf clean all
+
+# zbus 6 (org.scx.Loader reference integration) requires Rust >= 1.89.0.
+RUN set -eux; \
+    rustc --version; \
+    version="$(rustc --version | awk '{print $2}')"; \
+    echo "aot-builder rustc: ${version} (required >= 1.89.0)"; \
+    awk -v v="$version" 'BEGIN { \
+        split(v, p, "."); \
+        major = p[1] + 0; \
+        minor = p[2] + 0; \
+        if (major < 1 || (major == 1 && minor < 89)) { \
+            printf "ERROR: rustc %s is older than required 1.89.0 (zbus 6 MSRV)\n", v > "/dev/stderr"; \
+            exit 1; \
+        } \
+    }'
+
+WORKDIR /src/aot_tune
+COPY aot_tune/Cargo.toml aot_tune/Cargo.lock ./
+COPY aot_tune/src/ ./src/
+
+RUN cargo build --release --locked \
+    && ./target/release/aot_tune --help >/dev/null
+
 # Base Image
 FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable
 ## Other possible base images include:
@@ -14,6 +46,10 @@ FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable
 # Universal Blue Images: https://github.com/orgs/ublue-os/packages
 # Fedora base image: quay.io/fedora/fedora-bootc:44
 # CentOS base images: quay.io/centos-bootc/centos-bootc:stream10
+
+# Install only the compiled tuner binary; cargo/rust/gcc stay in the builder stage.
+COPY --from=aot-builder /src/aot_tune/target/release/aot_tune /usr/libexec/nika/aot_tune
+RUN chmod 0755 /usr/libexec/nika/aot_tune
 
 ### [IM]MUTABLE /opt
 ## Some bootable images, like Fedora, have /opt symlinked to /var/opt, in order to

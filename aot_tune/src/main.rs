@@ -1,0 +1,184 @@
+#![forbid(unsafe_code)]
+
+mod profile_cli;
+
+use aot_tune::capability::{Capability, Registry};
+use aot_tune::fingerprint::{canonical_bytes, Evidence, Fingerprint};
+use aot_tune::planner::{Action, ActionNode, Plan, Profile};
+use aot_tune::topology::Sysfs;
+use serde_json::json;
+use std::env;
+use std::fs::File;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+const USAGE: &str = "Usage:
+  aot_tune <discover|dry-run> [--sysfs DIR] [--evidence FILE]
+  aot_tune <compile|calibrate> [--profile NAME] [--workload NAME] [--out-dir DIR] [--sysroot DIR]
+  aot_tune plan --profile NAME [--workload NAME] [--out-dir DIR] [--sysroot DIR]
+  aot_tune <apply|approve-profile> (--plan FILE | --profile NAME) --approve-plan HASH [--dry-run]
+  aot_tune <switch-profile|launch-profile> (--plan FILE | --profile NAME) [--workload NAME] [--out-dir DIR] [--sysroot DIR]
+  aot_tune serve [--workload NAME] [--out-dir DIR] [--sysroot DIR]
+  aot_tune <revert|recover> [--sysroot DIR] [--evidence FILE]
+  Profiles: performance, balanced, battery
+  Workloads: general, nika-interactive, nika-relinked";
+const MAX_INPUT_BYTES: u64 = 256 * 1024;
+
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("{message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let mut args = env::args_os().skip(1);
+    let command = args.next().ok_or(USAGE)?;
+    if command == "--help" || command == "-h" {
+        println!("{USAGE}");
+        return Ok(());
+    }
+    if command == "--calibrate" {
+        return profile_cli::run("calibrate", args);
+    }
+    if let Some(
+        command @ ("compile" | "calibrate" | "plan" | "apply" | "approve-profile"
+        | "switch-profile" | "launch-profile" | "revert" | "recover" | "serve"),
+    ) = command.to_str()
+    {
+        return profile_cli::run(command, args);
+    }
+    let dry_run = match command.to_str() {
+        Some("discover") => false,
+        Some("dry-run" | "--dry-run") => true,
+        _ => return Err(USAGE.into()),
+    };
+    let mut fixture = None;
+    let mut supplied = None;
+    while let Some(flag) = args.next() {
+        let target = match flag.to_str() {
+            Some("--sysfs") if fixture.is_none() => &mut fixture,
+            Some("--evidence") if supplied.is_none() => &mut supplied,
+            _ => return Err(USAGE.into()),
+        };
+        *target = Some(PathBuf::from(args.next().ok_or(USAGE)?));
+    }
+    let live = fixture.is_none() && cfg!(target_os = "linux");
+    let root = fixture
+        .or_else(|| live.then(|| PathBuf::from("/sys")))
+        .ok_or("Use --sysfs DIR to supply a Linux sysfs fixture on this platform.")?;
+    let sysfs = Sysfs::new(root);
+    let evidence = match supplied {
+        Some(path) => serde_json::from_slice::<Evidence>(
+            &read_bounded(&path).map_err(|_| "Unable to read fingerprint evidence.")?,
+        )
+        .map_err(|_| "Invalid fingerprint evidence.")?,
+        None if live => normalized_evidence(Path::new("/")),
+        None => Evidence::default(),
+    };
+    let kernel = evidence.software.kernel;
+    let fingerprint = Fingerprint::new(evidence);
+    let hashes = fingerprint.hashes()?;
+    let discovery = Registry::discover(&sysfs, kernel, &Default::default());
+    let mut report = json!({
+        "schema": 1,
+        "fingerprint": fingerprint,
+        "full_hash": hashes.full.to_string(),
+        "h_hw": hashes.h_hw.to_string(),
+        "capabilities": discovery.registry.records().collect::<Vec<_>>(),
+        "topology": discovery.topology.ok(),
+    });
+    if dry_run {
+        let capabilities = [
+            Capability::CpuTopology,
+            Capability::CpuFreqGovernor,
+            Capability::TransparentHugePages,
+        ];
+        let nodes = capabilities.into_iter().zip(1..).map(|(capability, id)| {
+            let mut node = ActionNode::new(id, Action::Inspect { capability }, []);
+            node.required = false;
+            node
+        });
+        let plan = Plan::build(hashes.full, Profile::Balanced, nodes, &discovery.registry)?;
+        report["plan_hash"] = json!(plan.hash()?.to_string());
+        report["plan"] = serde_json::to_value(plan)?;
+    }
+    let mut stdout = io::stdout().lock();
+    stdout.write_all(&canonical_bytes(&report)?)?;
+    stdout.write_all(b"\n")?;
+    Ok(())
+}
+
+fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_INPUT_BYTES + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_INPUT_BYTES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "oversized discovery input",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn normalized_evidence(root: &Path) -> Evidence {
+    use aot_tune::fingerprint::{CpuIdentity, CpuVendor};
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let proc_read = |path: &str| {
+        read_bounded(&root.join(path))
+            .ok()
+            .and_then(|data| String::from_utf8(data).ok())
+    };
+    let mut evidence = Evidence::default();
+    if let Some(release) = proc_read("proc/sys/kernel/osrelease") {
+        let numeric = release.trim().split('-').next().unwrap_or_default();
+        let version: Option<Vec<u32>> = numeric.split('.').map(|part| part.parse().ok()).collect();
+        evidence.software.kernel = version.and_then(|parts| parts.try_into().ok());
+    }
+    if let Some(cpuinfo) = proc_read("proc/cpuinfo") {
+        let cpus: BTreeSet<_> = cpuinfo
+            .split("\n\n")
+            .filter_map(|section| {
+                let fields: BTreeMap<_, _> = section
+                    .lines()
+                    .filter_map(|line| line.split_once(':'))
+                    .map(|(key, value)| (key.trim(), value.trim()))
+                    .collect();
+                Some(CpuIdentity {
+                    vendor: match *fields.get("vendor_id")? {
+                        "GenuineIntel" => CpuVendor::Intel,
+                        "AuthenticAMD" => CpuVendor::Amd,
+                        _ => CpuVendor::Other,
+                    },
+                    family: fields.get("cpu family")?.parse().ok()?,
+                    model: fields.get("model")?.parse().ok()?,
+                    stepping: fields.get("stepping")?.parse().ok()?,
+                    microcode: fields
+                        .get("microcode")
+                        .and_then(|text| u32::from_str_radix(text.strip_prefix("0x")?, 16).ok()),
+                })
+            })
+            .collect();
+        evidence.hardware.cpu = cpus.into_iter().collect();
+    }
+    if let Some(meminfo) = proc_read("proc/meminfo") {
+        evidence.hardware.memory_mib = meminfo
+            .lines()
+            .find_map(|line| line.strip_prefix("MemTotal:"))
+            .and_then(|line| {
+                let mut fields = line.split_whitespace();
+                let kib: u64 = fields.next()?.parse().ok()?;
+                (fields.next()? == "kB")
+                    .then(|| u32::try_from(kib / 1024).ok())
+                    .flatten()
+            });
+    }
+    evidence
+}

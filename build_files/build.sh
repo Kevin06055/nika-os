@@ -21,7 +21,7 @@ if (( ${#missing_pkgs[@]} > 0 )); then
     dnf5 -y copr disable bieszczaders/kernel-cachyos-addons || true
 fi
 
-# 4. Enable system services (nika-aotd waits until /usr/libexec/nika/nika-aotd exists)
+# 4. Enable system services (the image installs /usr/libexec/nika/aot_tune for nika-aotd.service)
 systemctl enable podman.socket
 systemctl enable scx_loader.service
 systemctl enable nika-aotd.service

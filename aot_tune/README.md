@@ -1,0 +1,75 @@
+# AOT-Tune
+
+Run from this Cargo workspace. For a fixture, populate its `sys/` and `proc/` directories with kernel-shaped attributes. On Windows, mock PCI entries encode colons as underscores, as in `0000_00_02.0`.
+
+~~~text
+cargo run -- calibrate --out-dir <store> --workload nika-interactive --sysroot <fixture> --calibration-fixture <measurements.json>
+cargo run -- plan --profile balanced --out-dir <store> --workload nika-interactive --sysroot <fixture>
+cargo run -- apply --profile balanced --out-dir <store> --workload nika-interactive --sysroot <fixture> --approve-plan <balanced-hash>
+cargo run -- approve-profile --profile performance --out-dir <store> --workload nika-interactive --sysroot <fixture> --approve-plan <performance-hash>
+cargo run -- switch-profile --profile performance --out-dir <store> --workload nika-interactive --sysroot <fixture>
+cargo run -- launch-profile --profile performance --out-dir <store> --workload nika-interactive --sysroot <fixture>
+~~~
+
+## Calibration at install or first boot
+
+For an opted-in install or first-boot job, invoke `aot_tune calibrate --out-dir <store>` as an unprivileged Linux user. `aot_tune --calibrate` and `aot_tune compile --calibrate` also run the cache-aware calibration pass. Keep the store across boots. `<store>/<h_hw>/calibration.json` contains the method and schema versions, hardware and topology hashes, typed measurements, derived thresholds, provenance, and the canonical evidence digest. A per-hardware lock and atomic publication allow installers to retry after an interrupted sample. Subsequent invocations reuse the cache and report `reused: true`. Kernel-only fingerprint changes can require recompiling and reapproving plans while retaining calibration; a mismatched topology or damaged cache fails closed.
+
+The local worker samples up to eight representative cores with temporary thread affinity, median dependent-load and integer throughput scores, and one SMT comparison when a sibling pair is available. It samples streaming reads and a first-touch NUMA comparison when a remote node is available. LLC scores group those dependent-load samples by domain. Available sensors provide a peak temperature and an optional package-power estimate. Storage inputs are read-only queue and rotation hints. The worker checks a cooperative 600 ms measurement budget, reduced to 400 ms without a readable thermal sensor, stops at 80 °C, and defers on a discharging battery. These are short workload proxies for profile synthesis. [Linux queue attributes](https://docs.kernel.org/admin-guide/abi-stable.html) · [Linux powercap counters](https://docs.kernel.org/power/powercap/powercap.html)
+
+A fixture is a JSON object with the same typed fields as `calibration.json`’s `evidence.metrics`. Supply at least one measured input. For example, `{"memory_mib_per_second":8500,"numa_remote_penalty_permille":280,"peak_temp_millic":77000}` exercises memory, NUMA, and boost policies. The initial fixture import requires `--sysroot`. Live execution rejects fixture-tagged calibration plans.
+
+## Profiles and Nika launcher integration
+
+`compile` emits the selected profile or all three. The default workload stores profiles at `<store>/<h_hw>/<profile>.json`. Nika profiles are under `<store>/<h_hw>/<workload>/<profile>.json`, with `nika-interactive` and `nika-relinked` as supported workloads. `compile` and `calibrate` also publish adjacent `.fastplan` files with versioned MessagePack rows, resolved relative routes, and exact write bytes. `plan` and `apply --dry-run` print reviewable JSON. The approval hash covers the settings, dependencies, fingerprint, workload, and calibration reference. Older plans and WAL records remain readable. The CLI can prepare a fast plan from a legacy JSON artifact when its sidecar is absent. [MessagePack serde codec](https://docs.rs/rmp-serde/latest/rmp_serde/)
+
+`launch-profile` returns a versioned JSON record keyed by the plan hash. Its CPU list, latency sensitivity, NUMA locality hint, THP choice, and IRQ policy are inputs for a launcher or daemon. The interactive profile can favor measured lower-latency LLC domains and a deadline I/O scheduler. The relinked profile adjusts EPP and THP using calibration thresholds. IRQ placement remains under the existing system policy. Kernel affinity writes target the pre-existing cgroup v2 `aot-tune-workload` and apply to processes already assigned to it. [Linux cgroup v2 cpusets](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+
+## Apply, switch, and recovery
+
+Omit `--sysroot` for Linux host execution. Live apply, approval, revert, and recovery run as root and use `/var/lib/aot-tune/runtime.wal`. Fixtures use `.aot-tune/runtime.wal` inside the fixture root. Either use a stored profile selection or supply `--plan <file>`.
+
+A reviewed ordinary `apply` enrolls eligible resources and approves the applied calibrated artifact. Use `approve-profile` with each additional reviewed hash to approve more profiles. `switch-profile` and `apply --fast-switch` reuse exact approvals and touch owned targets only. A switch appends and syncs one intent with the hardware fingerprint, plan hash, target profile, and exact prior and requested values of changed controls. After readback it appends and syncs a compact completion bitmap. An unchanged switch appends zero records. `recover` rolls back an unfinished batch. `revert` restores the original owned values in reverse dependency order and clears switch approvals. Foreign changes are reported and preserved.
+
+### Reuse a switch session
+
+For an in-process Rust caller, load a `PreparedSwitch` with `PreparedSwitch::decode` and keep the same `Runtime` and `FsBackend` across `Runtime::switch_prepared` calls. The session keeps positioned read and write descriptors open and uses a 256-byte stack buffer for ordinary kernel attributes. It rechecks typed routes, file identity, ownership, and the capability checks needed for each write. Prerequisites are verified before their dependents run. Independent writes share the final readback pass. [Linux sysfs attribute I/O](https://docs.kernel.org/filesystems/sysfs.html)
+
+For a launcher or compositor process, start `aot_tune serve --out-dir <store> --workload <workload>` once, with `--sysroot <fixture>` for a fixture. It loads the three prepared profiles. Send `performance`, `balanced`, or `battery` as one line per request and read one JSON reply per request. Each selected profile still requires its recorded approval. Send `quit` or close stdin to release the journal lock before running a separate `revert` or `recover`. Windows fixture sessions hold their open control files against replacement until the session ends. In-place edits remain observable.
+
+## Timing
+
+The switch report includes `transaction_us` for execution on an open runtime, `preflight_us` for inspecting controls and capturing the delta, `wal_write_us` for journal appends and durability flushes, and `wal_records` for the append count. One-shot calls also report `cli_us` through completion, before JSON output. `below_target` uses the CLI duration when available and the transaction duration in a reusable session.
+
+~~~text
+cargo test --release --locked --test profiles warm_switch_latency_sample -- --ignored --nocapture
+~~~
+
+The benchmark runs 30 changed and 30 unchanged switches after warming both directions. It reports min, median, p95, and max. Set `AOT_TUNE_BENCH_MODE=legacy` for the unpooled control path in the same release build. Initial calibration, approvals, process startup, and WAL replay are outside these warm samples. The named WAL retains both flushes for changed switches.
+
+For WSL2, build the Linux test executable with `cargo test --release --locked --target x86_64-unknown-linux-gnu --test profiles --no-run`. Pass the resulting ELF path to `sh tools/bench-wsl-tmpfs.sh <executable>` inside WSL2. The script creates a private mount namespace and a temporary tmpfs under `/tmp`. Run it once for each benchmark mode. This exercises fixture settings on a Linux filesystem. Real kernel control and durable storage latency can differ. [WSL command reference](https://learn.microsoft.com/en-us/windows/wsl/basic-commands)
+
+### Measured release timings
+
+Each row contains 30 samples. The unpooled control and prepared path ran sequentially on the same host. The earlier M3 Windows medians were 34.2 ms changed and 5.7 ms unchanged.
+
+| Fixture | Path | Mode | Min (µs) | Median (µs) | p95 (µs) | Max (µs) |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| Windows | Changed | Unpooled | 17,535 | 58,885 | 78,976 | 80,173 |
+| Windows | Changed | Prepared | 1,801 | 3,953 | 5,005 | 5,078 |
+| Windows | Unchanged | Unpooled | 1,716 | 13,157 | 14,545 | 14,855 |
+| Windows | Unchanged | Prepared | 130 | 669 | 818 | 834 |
+| WSL2 Ubuntu tmpfs | Changed | Unpooled | 442 | 489 | 538 | 564 |
+| WSL2 Ubuntu tmpfs | Changed | Prepared | 101 | 113 | 150 | 218 |
+| WSL2 Ubuntu tmpfs | Unchanged | Unpooled | 75 | 83 | 112 | 114 |
+| WSL2 Ubuntu tmpfs | Unchanged | Prepared | 23 | 24 | 28 | 29 |
+
+Windows changed-switch preflight fell from 12,541 µs to 670 µs at the median. WAL writes and flushes moved from 2,107 µs to 1,993 µs, with both flushes retained. The prepared path met the 5 ms median target in each fixture family. Windows changed p95 exceeded it by 5 µs in this run. One-shot CLI startup and live Linux controls were outside the warm benchmark.
+
+## Image integration and safety boundaries
+
+`nika-os` builds this workspace with `cargo build --release --locked` in a Fedora 45 builder stage of `Containerfile` and copies only the binary to `/usr/libexec/nika/aot_tune` (mode `0755`). `nika-aotd.service` runs it as root with `StateDirectory=aot-tune`, so the store, profiles, and `runtime.wal` live under `/var/lib/aot-tune`.
+
+`aot_tune serve` is a stdin/stdout session server for the launcher/compositor, not a boot daemon. With systemd's `StandardInput=null` it receives EOF immediately, returns `Ok(())` without output, and exits `0`; the launcher should spawn its own `serve` process with piped stdin/stdout once profiles are compiled and approved. The unit uses `Restart=no` so an uninitialized profile store cannot cause a boot crash loop.
+
+Tier 3 changes (kernel builds, kernel arguments, or image variant changes) stay recommendation-only on immutable `bootc`; the tuner never performs runtime kernel builds. The `org.scx.Loader` D-Bus (`zbus 6`) contract is kept as a standalone reference in `nika-aotd/crates/nika-aotd/src/scx_dbus.rs`; wiring a `live-dbus` Cargo feature into this workspace is deferred so default and offline builds do not depend on `zbus`.

@@ -1,0 +1,11 @@
+# Keep the container build context small and exclude local toolchains/artifacts.
+.git
+cosign.key
+output
+_build_*
+_build-*/**
+*_chunkah_*
+*_rpm-ostree_*
+aot_tune/.toolchain/
+aot_tune/target/
+nika-aotd/target/

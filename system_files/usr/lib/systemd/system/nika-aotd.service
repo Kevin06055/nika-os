@@ -3,18 +3,23 @@ Description=Nika AOT Hardware Profiler and Runtime Optimizer
 Documentation=https://github.com/Kevin06055/Nika
 After=multi-user.target scx_loader.service
 Wants=scx_loader.service
-# Stays inactive cleanly until the compiled nika-aotd binary is added.
-ConditionPathExists=/usr/libexec/nika/nika-aotd
+# Stays inactive cleanly until the compiled aot_tune binary is installed.
+ConditionPathExists=/usr/libexec/nika/aot_tune
 
 [Service]
 Type=simple
-ExecStart=/usr/libexec/nika/nika-aotd
-Restart=on-failure
-RestartSec=3
+# serve is a stdin/stdout session server for the launcher; it exits cleanly on EOF.
+# Launchers should spawn their own serve process with piped stdio.
+ExecStart=/usr/libexec/nika/aot_tune serve --out-dir /var/lib/aot-tune --workload nika-interactive
+StandardInput=null
+StandardOutput=journal
+# Restart=no avoids a boot loop when the profile store has not been initialized yet.
+Restart=no
 
 NoNewPrivileges=true
 ProtectHome=read-only
 PrivateTmp=true
+StateDirectory=aot-tune
 
 [Install]
 WantedBy=multi-user.target
