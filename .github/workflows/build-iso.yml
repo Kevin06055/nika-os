@@ -35,6 +35,9 @@ jobs:
       # TODO: upstream PR #147 (mksquashfs -e exclude list placed after -comp
       # zstd) is still open; revisit once merged so compression options apply.
       # TODO: verify the runner ships podman (titanoboa invokes sudo podman).
+      - name: Pull container image
+        run: sudo podman pull ghcr.io/kevin06055/nika-os:latest
+
       - name: Build ISO
         id: build
         uses: ublue-os/titanoboa@main
