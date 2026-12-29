@@ -51,6 +51,9 @@ FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable
 COPY --from=aot-builder /src/aot_tune/target/release/aot_tune /usr/libexec/nika/aot_tune
 RUN chmod 0755 /usr/libexec/nika/aot_tune
 
+# Enable SSH by default so test VMs are reachable over the forwarded SSH port.
+RUN systemctl enable sshd.service
+
 ### [IM]MUTABLE /opt
 ## Some bootable images, like Fedora, have /opt symlinked to /var/opt, in order to
 ## make it mutable/writable for users. However, some packages write files to this directory,

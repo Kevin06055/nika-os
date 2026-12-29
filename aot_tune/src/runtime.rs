@@ -330,28 +330,19 @@ impl Runtime {
     }
 
     pub fn open(directory: &Path, hashes: FingerprintHashes) -> Result<Self, Error> {
-        let builder = fs::DirBuilder::new();
-        #[cfg(unix)]
-        let builder = {
-            use std::os::unix::fs::DirBuilderExt;
-            let mut builder = builder;
-            builder.mode(0o700);
-            builder
-        };
-        match builder.create(directory) {
-            Ok(()) => sync_parent(directory)?,
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
-            Err(error) => return Err(error.into()),
-        }
-        let directory_meta = fs::symlink_metadata(directory)?;
-        if !directory_meta.is_dir() || !private(&directory_meta) {
-            return Err(Error::InvalidJournal);
-        }
+        ensure_private_directory(directory)?;
         let path = directory.join("runtime.wal");
-        if let Ok(metadata) = fs::symlink_metadata(&path) {
-            if !metadata.is_file() || !private(&metadata) || !single_link(&metadata) {
-                return Err(Error::InvalidJournal);
+        match fs::symlink_metadata(&path) {
+            Ok(metadata) => {
+                if !metadata.is_file() || !private(&metadata) || !single_link(&metadata) {
+                    return Err(Error::InvalidJournal);
+                }
             }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                // Fresh install: no WAL exists yet. The create/open below
+                // initializes an empty journal; records are appended on write.
+            }
+            Err(error) => return Err(error.into()),
         }
         #[cfg(target_os = "linux")]
         let mut file: File = {
@@ -995,6 +986,54 @@ fn interrupt(fault: Fault, point: CrashPoint) -> Result<(), Error> {
         return Err(Error::Interrupted(point));
     }
     Ok(())
+}
+
+fn ensure_private_directory(directory: &Path) -> Result<(), Error> {
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.recursive(true);
+    match builder.create(directory) {
+        Ok(()) => sync_parent(directory)?,
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error.into()),
+    }
+    let metadata = fs::symlink_metadata(directory)?;
+    if !metadata.is_dir() {
+        return Err(Error::InvalidJournal);
+    }
+    if !private(&metadata) {
+        tighten_private_directory(directory)?;
+    }
+    let metadata = fs::symlink_metadata(directory)?;
+    if !metadata.is_dir() || !private(&metadata) {
+        return Err(Error::InvalidJournal);
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn tighten_private_directory(directory: &Path) -> Result<(), Error> {
+    use std::os::unix::fs::PermissionsExt;
+    #[cfg(target_os = "linux")]
+    {
+        let metadata = fs::symlink_metadata(directory)?;
+        if std::os::unix::fs::MetadataExt::uid(&metadata)
+            != rustix::process::geteuid().as_raw()
+        {
+            return Err(Error::InvalidJournal);
+        }
+    }
+    fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn tighten_private_directory(_directory: &Path) -> Result<(), Error> {
+    Err(Error::InvalidJournal)
 }
 
 fn private(metadata: &fs::Metadata) -> bool {

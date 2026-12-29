@@ -68,8 +68,8 @@ Windows changed-switch preflight fell from 12,541 µs to 670 µs at the median. 
 
 ## Image integration and safety boundaries
 
-`nika-os` builds this workspace with `cargo build --release --locked` in a Fedora 45 builder stage of `Containerfile` and copies only the binary to `/usr/libexec/nika/aot_tune` (mode `0755`). `nika-aotd.service` runs it as root with `StateDirectory=aot-tune`, so the store, profiles, and `runtime.wal` live under `/var/lib/aot-tune`.
+`nika-os` builds this workspace with `cargo build --release --locked` in a Fedora 45 builder stage of `Containerfile` and copies only the binary to `/usr/libexec/nika/aot_tune` (mode `0755`). The default `--out-dir` is `/var/lib/aot-tune`, matching the WAL path and `nika-aotd.service`'s `StateDirectory=aot-tune` (`StateDirectoryMode=0700`). On a fresh install a missing `runtime.wal` is treated as an empty journal and initialized on first use.
 
-`aot_tune serve` is a stdin/stdout session server for the launcher/compositor, not a boot daemon. With systemd's `StandardInput=null` it receives EOF immediately, returns `Ok(())` without output, and exits `0`; the launcher should spawn its own `serve` process with piped stdin/stdout once profiles are compiled and approved. The unit uses `Restart=no` so an uninitialized profile store cannot cause a boot crash loop.
+`aot_tune serve` is a stdin/stdout session server for the launcher/compositor, not a boot daemon. The unit is installed but not enabled at boot; with systemd's `StandardInput=null` it would receive EOF immediately, return `Ok(())` without output, and exit `0`. Launchers should spawn their own `serve` process with piped stdin/stdout once profiles are compiled and approved.
 
 Tier 3 changes (kernel builds, kernel arguments, or image variant changes) stay recommendation-only on immutable `bootc`; the tuner never performs runtime kernel builds. The `org.scx.Loader` D-Bus (`zbus 6`) contract is kept as a standalone reference in `nika-aotd/crates/nika-aotd/src/scx_dbus.rs`; wiring a `live-dbus` Cargo feature into this workspace is deferred so default and offline builds do not depend on `zbus`.

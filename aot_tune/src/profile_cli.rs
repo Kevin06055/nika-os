@@ -18,6 +18,7 @@ use std::time::Instant;
 
 type CliResult<T> = Result<T, Box<dyn std::error::Error>>;
 const PROFILES: [Profile; 3] = [Profile::Performance, Profile::Balanced, Profile::Battery];
+const DEFAULT_STORE: &str = "/var/lib/aot-tune";
 
 struct Options {
     values: BTreeMap<&'static str, OsString>,
@@ -109,7 +110,7 @@ impl Options {
 
     fn store(&self) -> &Path {
         self.path("out-dir")
-            .unwrap_or_else(|| Path::new("profiles"))
+            .unwrap_or_else(|| Path::new(DEFAULT_STORE))
     }
 
     fn destination(&self, profile: Profile, hashes: FingerprintHashes) -> PathBuf {

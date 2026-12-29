@@ -21,7 +21,7 @@ if (( ${#missing_pkgs[@]} > 0 )); then
     dnf5 -y copr disable bieszczaders/kernel-cachyos-addons || true
 fi
 
-# 4. Enable system services (the image installs /usr/libexec/nika/aot_tune for nika-aotd.service)
+# 4. Enable system services. nika-aotd.service is installed but intentionally not
+# enabled at boot: its `aot_tune serve` command is a launcher-driven stdio session.
 systemctl enable podman.socket
 systemctl enable scx_loader.service
-systemctl enable nika-aotd.service

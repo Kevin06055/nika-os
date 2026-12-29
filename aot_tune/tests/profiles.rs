@@ -462,6 +462,55 @@ fn mismatched_consent_or_artifact_hash_never_creates_the_wal() {
 }
 
 #[test]
+fn fresh_install_without_wal_recovers_and_serves_cleanly() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fixture(root);
+    let recovered = output(cli(root, &["recover"]));
+    assert_eq!(recovered["state"], "discovered");
+    let wal = root.join(".aot-tune/runtime.wal");
+    assert!(wal.is_file());
+    assert_eq!(fs::metadata(&wal).unwrap().len(), 0);
+
+    fs::remove_dir_all(root.join(".aot-tune")).unwrap();
+    let store = root.join("plans");
+    output(cli(root, &["compile", "--out-dir", store.to_str().unwrap()]));
+    assert!(!root.join(".aot-tune").exists());
+    let mut service = Command::new(env!("CARGO_BIN_EXE_aot_tune"))
+        .args(["serve", "--out-dir", store.to_str().unwrap(), "--sysroot"])
+        .arg(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    service.stdin.take().unwrap().write_all(b"quit\n").unwrap();
+    let result = service.wait_with_output().unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert!(root.join(".aot-tune/runtime.wal").is_file());
+}
+
+#[cfg(unix)]
+#[test]
+fn non_private_state_directory_is_tightened_for_fresh_wal() {
+    use std::os::unix::fs::PermissionsExt;
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    fixture(root);
+    let state = root.join(".aot-tune");
+    fs::create_dir(&state).unwrap();
+    fs::set_permissions(&state, fs::Permissions::from_mode(0o755)).unwrap();
+    let recovered = output(cli(root, &["recover"]));
+    assert_eq!(recovered["state"], "discovered");
+    let mode = fs::metadata(&state).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o700);
+    assert!(state.join("runtime.wal").is_file());
+}
+
+#[test]
 fn journal_lock_serializes_executors_and_rejects_hardware_drift() {
     let temp = tempfile::tempdir().unwrap();
     let mut backend = fixture(temp.path());

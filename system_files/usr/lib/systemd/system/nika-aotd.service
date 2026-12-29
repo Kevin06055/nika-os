@@ -8,18 +8,20 @@ ConditionPathExists=/usr/libexec/nika/aot_tune
 
 [Service]
 Type=simple
-# serve is a stdin/stdout session server for the launcher; it exits cleanly on EOF.
-# Launchers should spawn their own serve process with piped stdio.
+# serve is a launcher-driven stdin/stdout session server and exits cleanly on EOF.
+# This unit is installed but not enabled at boot; launchers spawn their own
+# serve process with piped stdio once profiles are initialized.
 ExecStart=/usr/libexec/nika/aot_tune serve --out-dir /var/lib/aot-tune --workload nika-interactive
 StandardInput=null
 StandardOutput=journal
-# Restart=no avoids a boot loop when the profile store has not been initialized yet.
+# Avoid a boot loop if the unit is started before the profile store exists.
 Restart=no
 
 NoNewPrivileges=true
 ProtectHome=read-only
 PrivateTmp=true
 StateDirectory=aot-tune
+StateDirectoryMode=0700
 
 [Install]
 WantedBy=multi-user.target
