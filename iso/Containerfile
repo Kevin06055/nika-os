@@ -1,0 +1,32 @@
+FROM ghcr.io/kevin06055/nika-os:latest
+
+# Live-ISO-only packages (kept out of the installed OS image)
+RUN dnf install -y --setopt=install_weak_deps=False \
+      dracut-live \
+      grub2-efi-x64-cdboot \
+    && dnf clean all
+
+# Bridge Fedora/bootc's /usr/lib/efi layout into /boot/efi/EFI for Titanoboa
+RUN bash -euo pipefail -c '\
+    mkdir -p /boot/efi; \
+    cp -ra /usr/lib/efi/*/*/EFI /boot/efi/; \
+    echo "=== /boot/efi/EFI ==="; \
+    find /boot/efi/EFI -maxdepth 3 | sort; \
+    for f in shimx64.efi mmx64.efi gcdx64.efi; do \
+      find /boot/efi/EFI -maxdepth 2 -name "$f" | grep -q . || { echo "Missing $f under /boot/efi/EFI" >&2; exit 1; }; \
+    done'
+
+# Rebuild live initramfs with dmsquash-live so it can mount /LiveOS/squashfs.img
+RUN bash -euo pipefail -c '\
+    shopt -s nullglob; \
+    kernels=(/usr/lib/modules/*/vmlinuz); \
+    if [ "${#kernels[@]}" -ne 1 ]; then \
+      echo "Expected 1 kernel under /usr/lib/modules/*/vmlinuz, found ${#kernels[@]}" >&2; \
+      printf "%s\n" "${kernels[@]}"; \
+      exit 1; \
+    fi; \
+    kver="$(basename "$(dirname "${kernels[0]}")")"; \
+    echo "Rebuilding live initramfs for ${kver}"; \
+    DRACUT_NO_XATTR=1 dracut -vf --no-hostonly --add "dmsquash-live" \
+      "/usr/lib/modules/${kver}/initramfs.img" "${kver}"; \
+    chmod 0644 "/usr/lib/modules/${kver}/initramfs.img"'

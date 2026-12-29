@@ -38,11 +38,16 @@ jobs:
       - name: Pull container image
         run: sudo podman pull ghcr.io/kevin06055/nika-os:latest
 
+      - name: Build live-env wrapper image
+        run: |
+          sudo podman build -f iso/Containerfile -t localhost/nika-os-live:latest .
+          df -h
+
       - name: Build ISO
         id: build
         uses: ublue-os/titanoboa@main
         with:
-          image-ref: ghcr.io/kevin06055/nika-os:latest
+          image-ref: localhost/nika-os-live:latest
 
       - name: Rename and Checksum ISO
         run: |
