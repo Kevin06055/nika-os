@@ -1,0 +1,16 @@
+[package]
+name = "nika-aotd"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "nika-aotd"
+path = "src/main.rs"
+
+[dependencies]
+nika-aot-core = { path = "../nika-aot-core" }
+nika-aot-bench = { path = "../nika-aot-bench" }
