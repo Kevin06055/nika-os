@@ -1,7 +1,7 @@
-use aot_tune::capability::Registry;
-use aot_tune::fingerprint::{Evidence, Fingerprint};
-use aot_tune::planner::{Action, ActionNode, Plan, Profile, Tier};
-use aot_tune::transaction::{Consent, CrashPoint, Engine, Error, Fault, FixtureState, State};
+use aot_tuner::capability::Registry;
+use aot_tuner::fingerprint::{Evidence, Fingerprint};
+use aot_tuner::planner::{Action, ActionNode, Plan, Profile, Tier};
+use aot_tuner::transaction::{Consent, CrashPoint, Engine, Error, Fault, FixtureState, State};
 use serde_json::{json, Value};
 
 fn baseline() -> FixtureState {

@@ -1,12 +1,12 @@
 use crate::{normalized_evidence, read_bounded, USAGE};
-use aot_tune::calibration::{self, Calibration, Source};
-use aot_tune::fastplan::{self, PreparedSwitch, MAX_FASTPLAN_BYTES};
-use aot_tune::fingerprint::{Fingerprint, FingerprintHashes, Hash};
-use aot_tune::kernel::FsBackend;
-use aot_tune::planner::Profile;
-use aot_tune::profile::{Artifact, Snapshot, Workload};
-use aot_tune::runtime::Runtime;
-use aot_tune::transaction::Fault;
+use aot_tuner::calibration::{self, Calibration, Source};
+use aot_tuner::fastplan::{self, PreparedSwitch, MAX_FASTPLAN_BYTES};
+use aot_tuner::fingerprint::{Fingerprint, FingerprintHashes, Hash};
+use aot_tuner::kernel::FsBackend;
+use aot_tuner::planner::Profile;
+use aot_tuner::profile::{Artifact, Snapshot, Workload};
+use aot_tuner::runtime::Runtime;
+use aot_tuner::transaction::Fault;
 use serde::Serialize;
 use serde_json::json;
 use std::collections::BTreeMap;
@@ -216,7 +216,7 @@ pub(crate) fn run(command: &str, args: impl Iterator<Item = OsString>) -> CliRes
                 })
                 .transpose()?;
             if approval.is_some_and(|approval| approval != hash) {
-                return Err(aot_tune::runtime::Error::ConsentMismatch.into());
+                return Err(aot_tuner::runtime::Error::ConsentMismatch.into());
             }
             if options.dry {
                 return write_json(artifact);
@@ -225,7 +225,7 @@ pub(crate) fn run(command: &str, args: impl Iterator<Item = OsString>) -> CliRes
                 return Err("Supply the reviewed SHA-256 hash using --approve-plan.".into());
             }
             if (fast || command == "approve-profile") && artifact.calibration().is_none() {
-                return Err(aot_tune::runtime::Error::CalibrationRequired.into());
+                return Err(aot_tuner::runtime::Error::CalibrationRequired.into());
             }
             let mut runtime = Runtime::for_backend(&backend, hashes)?;
             if command == "approve-profile" || (fast && approval.is_some()) {
@@ -237,7 +237,7 @@ pub(crate) fn run(command: &str, args: impl Iterator<Item = OsString>) -> CliRes
             let mut report = if fast {
                 let prepared = prepared
                     .as_ref()
-                    .ok_or(aot_tune::runtime::Error::InvalidPlan)?;
+                    .ok_or(aot_tuner::runtime::Error::InvalidPlan)?;
                 runtime.switch_prepared(&mut backend, prepared, Fault::None)?
             } else {
                 runtime.apply(&mut backend, artifact, hash, Fault::None)?

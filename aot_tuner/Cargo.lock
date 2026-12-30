@@ -3,7 +3,7 @@
 version = 4
 
 [[package]]
-name = "aot_tune"
+name = "aot_tuner"
 version = "0.1.0"
 dependencies = [
  "rmp-serde",

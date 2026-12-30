@@ -1,6 +1,6 @@
-use aot_tune::capability::{Capability, CapabilityStatus, Choice, ProbeReason, Registry};
-use aot_tune::fingerprint::{canonical_bytes, Fingerprint};
-use aot_tune::topology::{CoreType, Sysfs, Topology, TopologyError};
+use aot_tuner::capability::{Capability, CapabilityStatus, Choice, ProbeReason, Registry};
+use aot_tuner::fingerprint::{canonical_bytes, Fingerprint};
+use aot_tuner::topology::{CoreType, Sysfs, Topology, TopologyError};
 use serde_json::json;
 use std::collections::BTreeSet;
 use std::fs;
@@ -225,7 +225,7 @@ fn hardware_hash_tracks_firmware_and_microcode_but_survives_kernel_changes() {
 fn cli_dry_run_emits_a_canonical_read_only_plan() {
     let directory = tempfile::tempdir().unwrap();
     topology_fixture(directory.path());
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_aot_tune"))
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_aot_tuner"))
         .args(["dry-run", "--sysfs"])
         .arg(directory.path())
         .output()

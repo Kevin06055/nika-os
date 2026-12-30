@@ -1,6 +1,6 @@
-use aot_tune::capability::{Capability, CapabilityStatus, Registry};
-use aot_tune::fingerprint::{canonical_bytes, Hash};
-use aot_tune::planner::{Action, ActionNode, Decision, Plan, PlanError, Profile};
+use aot_tuner::capability::{Capability, CapabilityStatus, Registry};
+use aot_tuner::fingerprint::{canonical_bytes, Hash};
+use aot_tuner::planner::{Action, ActionNode, Decision, Plan, PlanError, Profile};
 use std::collections::BTreeMap;
 
 fn inspect(id: u32, prerequisites: impl IntoIterator<Item = u32>) -> ActionNode {

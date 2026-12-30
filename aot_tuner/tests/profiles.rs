@@ -1,11 +1,11 @@
-use aot_tune::calibration::{Calibration, Metrics, Source};
-use aot_tune::fastplan::{self, PreparedSwitch};
-use aot_tune::fingerprint::{Evidence, Fingerprint, FingerprintHashes, Hash};
-use aot_tune::kernel::{Backend, FsBackend, Reading, Skip, Target, Value};
-use aot_tune::planner::Profile;
-use aot_tune::profile::{compile, Artifact, Snapshot, Workload};
-use aot_tune::runtime::{Error, Runtime};
-use aot_tune::transaction::{CrashPoint, Fault, State};
+use aot_tuner::calibration::{Calibration, Metrics, Source};
+use aot_tuner::fastplan::{self, PreparedSwitch};
+use aot_tuner::fingerprint::{Evidence, Fingerprint, FingerprintHashes, Hash};
+use aot_tuner::kernel::{Backend, FsBackend, Reading, Skip, Target, Value};
+use aot_tuner::planner::Profile;
+use aot_tuner::profile::{compile, Artifact, Snapshot, Workload};
+use aot_tuner::runtime::{Error, Runtime};
+use aot_tuner::transaction::{CrashPoint, Fault, State};
 use serde_json::Value as Json;
 use std::fs;
 use std::io::Write;
@@ -192,7 +192,7 @@ fn hybrid_smt_numa_snapshot_synthesizes_all_profiles_and_stable_hashes() {
 }
 
 fn cli(root: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_aot_tune"))
+    Command::new(env!("CARGO_BIN_EXE_aot_tuner"))
         .args(args)
         .arg("--sysroot")
         .arg(root)
@@ -476,7 +476,7 @@ fn fresh_install_without_wal_recovers_and_serves_cleanly() {
     let store = root.join("plans");
     output(cli(root, &["compile", "--out-dir", store.to_str().unwrap()]));
     assert!(!root.join(".aot-tune").exists());
-    let mut service = Command::new(env!("CARGO_BIN_EXE_aot_tune"))
+    let mut service = Command::new(env!("CARGO_BIN_EXE_aot_tuner"))
         .args(["serve", "--out-dir", store.to_str().unwrap(), "--sysroot"])
         .arg(root)
         .stdin(Stdio::piped())
@@ -961,7 +961,7 @@ fn compiled_service_switches_without_json_and_commits_only_the_delta() {
         assert!(Path::new(entry["fastplan"].as_str().unwrap()).is_file());
         fs::remove_file(entry["path"].as_str().unwrap()).unwrap();
     }
-    let mut service = Command::new(env!("CARGO_BIN_EXE_aot_tune"))
+    let mut service = Command::new(env!("CARGO_BIN_EXE_aot_tuner"))
         .args(["serve", "--out-dir", store, "--sysroot"])
         .arg(root)
         .stdin(Stdio::piped())

@@ -5,8 +5,8 @@ _build-*/**
 *_chunkah_*
 *_rpm-ostree_*
 nika-aotd/target/
-aot_tune/target/
-aot_tune/.toolchain/
+aot_tuner/target/
+aot_tuner/.toolchain/
 
 thirdparty/
 

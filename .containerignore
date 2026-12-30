@@ -6,6 +6,6 @@ _build_*
 _build-*/**
 *_chunkah_*
 *_rpm-ostree_*
-aot_tune/.toolchain/
-aot_tune/target/
+aot_tuner/.toolchain/
+aot_tuner/target/
 nika-aotd/target/

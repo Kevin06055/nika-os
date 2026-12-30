@@ -2,10 +2,10 @@
 
 mod profile_cli;
 
-use aot_tune::capability::{Capability, Registry};
-use aot_tune::fingerprint::{canonical_bytes, Evidence, Fingerprint};
-use aot_tune::planner::{Action, ActionNode, Plan, Profile};
-use aot_tune::topology::Sysfs;
+use aot_tuner::capability::{Capability, Registry};
+use aot_tuner::fingerprint::{canonical_bytes, Evidence, Fingerprint};
+use aot_tuner::planner::{Action, ActionNode, Plan, Profile};
+use aot_tuner::topology::Sysfs;
 use serde_json::json;
 use std::env;
 use std::fs::File;
@@ -14,13 +14,13 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "Usage:
-  aot_tune <discover|dry-run> [--sysfs DIR] [--evidence FILE]
-  aot_tune <compile|calibrate> [--profile NAME] [--workload NAME] [--out-dir DIR] [--sysroot DIR]
-  aot_tune plan --profile NAME [--workload NAME] [--out-dir DIR] [--sysroot DIR]
-  aot_tune <apply|approve-profile> (--plan FILE | --profile NAME) --approve-plan HASH [--dry-run]
-  aot_tune <switch-profile|launch-profile> (--plan FILE | --profile NAME) [--workload NAME] [--out-dir DIR] [--sysroot DIR]
-  aot_tune serve [--workload NAME] [--out-dir DIR] [--sysroot DIR]
-  aot_tune <revert|recover> [--sysroot DIR] [--evidence FILE]
+  aot_tuner <discover|dry-run> [--sysfs DIR] [--evidence FILE]
+  aot_tuner <compile|calibrate> [--profile NAME] [--workload NAME] [--out-dir DIR] [--sysroot DIR]
+  aot_tuner plan --profile NAME [--workload NAME] [--out-dir DIR] [--sysroot DIR]
+  aot_tuner <apply|approve-profile> (--plan FILE | --profile NAME) --approve-plan HASH [--dry-run]
+  aot_tuner <switch-profile|launch-profile> (--plan FILE | --profile NAME) [--workload NAME] [--out-dir DIR] [--sysroot DIR]
+  aot_tuner serve [--workload NAME] [--out-dir DIR] [--sysroot DIR]
+  aot_tuner <revert|recover> [--sysroot DIR] [--evidence FILE]
   Profiles: performance, balanced, battery
   Workloads: general, nika-interactive, nika-relinked";
 const MAX_INPUT_BYTES: u64 = 256 * 1024;
@@ -128,7 +128,7 @@ fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn normalized_evidence(root: &Path) -> Evidence {
-    use aot_tune::fingerprint::{CpuIdentity, CpuVendor};
+    use aot_tuner::fingerprint::{CpuIdentity, CpuVendor};
     use std::collections::{BTreeMap, BTreeSet};
 
     let proc_read = |path: &str| {

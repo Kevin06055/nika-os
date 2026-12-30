@@ -28,12 +28,12 @@ RUN set -eux; \
         } \
     }'
 
-WORKDIR /src/aot_tune
-COPY aot_tune/Cargo.toml aot_tune/Cargo.lock ./
-COPY aot_tune/src/ ./src/
+WORKDIR /src/aot_tuner
+COPY aot_tuner/Cargo.toml aot_tuner/Cargo.lock ./
+COPY aot_tuner/src/ ./src/
 
 RUN cargo build --release --locked \
-    && ./target/release/aot_tune --help >/dev/null
+    && ./target/release/aot_tuner --help >/dev/null
 
 # Base Image
 FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable
@@ -48,8 +48,10 @@ FROM ghcr.io/ublue-os/bazzite-nvidia-open:stable
 # CentOS base images: quay.io/centos-bootc/centos-bootc:stream10
 
 # Install only the compiled tuner binary; cargo/rust/gcc stay in the builder stage.
-COPY --from=aot-builder /src/aot_tune/target/release/aot_tune /usr/libexec/nika/aot_tune
-RUN chmod 0755 /usr/libexec/nika/aot_tune
+COPY --from=aot-builder /src/aot_tuner/target/release/aot_tuner /usr/libexec/nika/aot_tuner
+# Compatibility alias for callers that still use the previous binary name.
+RUN chmod 0755 /usr/libexec/nika/aot_tuner \
+    && ln -s aot_tuner /usr/libexec/nika/aot_tune
 
 # Enable SSH by default so test VMs are reachable over the forwarded SSH port.
 RUN systemctl enable sshd.service

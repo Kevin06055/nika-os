@@ -2,7 +2,7 @@
 resolver = "2"
 
 [package]
-name = "aot_tune"
+name = "aot_tuner"
 version = "0.1.0"
 edition = "2021"
 publish = false
