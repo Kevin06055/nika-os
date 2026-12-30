@@ -1,3 +1,7 @@
+# Nika OS
+
+A Bazzite-based image with the Nika tuner. To put it on a real machine, read [docs/INSTALL.md](docs/INSTALL.md); the tuner is described in [aot_tuner/README.md](aot_tuner/README.md). The rest of this page comes from the template this repository was made from.
+
 # image-template
 
 This repository is meant to be a template for building your own custom [bootc](https://github.com/bootc-dev/bootc) image. This template is the recommended way to make customizations to any image published by the Universal Blue Project.

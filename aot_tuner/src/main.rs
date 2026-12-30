@@ -20,11 +20,13 @@ use std::process::ExitCode;
 const USAGE: &str = "Usage:
   aot_tuner <discover|dry-run> [--sysfs DIR] [--evidence FILE] [--vulkan-report FILE]
   aot_tuner <compile|calibrate> [--profile NAME] [--workload NAME] [--out-dir DIR] [--sysroot DIR]
+  aot_tuner compile --calibration FILE [--profile NAME] [--workload NAME] [--out-dir DIR]
   aot_tuner plan --profile NAME [--workload NAME] [--out-dir DIR] [--sysroot DIR]
   aot_tuner <apply|approve-profile> (--plan FILE | --profile NAME) --approve-plan HASH [--dry-run]
   aot_tuner <switch-profile|launch-profile> (--plan FILE | --profile NAME) [--workload NAME] [--out-dir DIR] [--sysroot DIR]
   aot_tuner launch-profile ... [--limiter NAME] [--present-path NAME [--vulkan-report FILE] [--surface-report FILE] [--pacing-guard NAME]]
   aot_tuner serve [--workload NAME] [--out-dir DIR] [--sysroot DIR]
+  aot_tuner request-profile NAME [--socket PATH]
   aot_tuner <revert|recover> [--sysroot DIR] [--evidence FILE]
   aot_tuner provision-cgroup [--sysroot DIR]
   aot_tuner pace-report --ps1-log FILE
@@ -36,6 +38,9 @@ const USAGE: &str = "Usage:
   Presentation paths: ps1-host, vulkan-host";
 const MAX_INPUT_BYTES: u64 = 256 * 1024;
 const MAX_LOG_BYTES: u64 = 16 * 1024 * 1024;
+/// Where `nika-aotd.socket` listens.
+#[cfg(unix)]
+const SERVICE_SOCKET: &str = "/run/nika/aotd.sock";
 
 fn main() -> ExitCode {
     match run() {
@@ -73,6 +78,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if command == "pacing-guard" {
         return pacing_guard(args);
+    }
+    if command == "request-profile" {
+        return request_profile(args);
     }
     let dry_run = match command.to_str() {
         Some("discover") => false,
@@ -133,6 +141,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "h_hw": hashes.h_hw.to_string(),
         "legacy_h_hw": hashes.legacy.h_hw.to_string(),
         "graphics_hash": graphics.hash()?.to_string(),
+        "preferred_gpu": graphics.preferred(),
         "graphics": graphics,
         "presentation": presentation,
         "capabilities": discovery.registry.records().collect::<Vec<_>>(),
@@ -241,6 +250,48 @@ fn pacing_guard(
     guard.map(|_| ())
 }
 
+/// Asks the socket-activated service for one switch and prints its report. The
+/// caller needs access to the socket, not root.
+#[cfg(unix)]
+fn request_profile(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::BufRead;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    let profile = args.next().ok_or(USAGE)?;
+    let profile = profile
+        .to_str()
+        .filter(|name| matches!(*name, "performance" | "balanced" | "battery"))
+        .ok_or(USAGE)?;
+    let socket = match (args.next(), args.next(), args.next()) {
+        (None, None, None) => PathBuf::from(SERVICE_SOCKET),
+        (Some(flag), Some(path), None) if flag == "--socket" => path.into(),
+        _ => return Err(USAGE.into()),
+    };
+    let mut stream = UnixStream::connect(&socket)
+        .map_err(|error| format!("Unable to reach {}: {error}", socket.display()))?;
+    stream.set_read_timeout(Some(Duration::from_secs(10)))?;
+    stream.write_all(format!("{profile}\nquit\n").as_bytes())?;
+    let mut reply = String::new();
+    io::BufReader::new(stream.take(MAX_INPUT_BYTES)).read_line(&mut reply)?;
+    let report: serde_json::Value =
+        serde_json::from_str(&reply).map_err(|_| "The service closed without a report.")?;
+    print_json(&report)?;
+    if report.get("state").is_none() {
+        return Err("The service refused the switch.".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+fn request_profile(
+    _args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    Err("The switch service needs a Unix socket.".into())
+}
+
 fn read_log(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
     let log = File::open(path)?;
     if log.metadata()?.len() > MAX_LOG_BYTES {
@@ -273,7 +324,7 @@ fn read_bounded(path: &Path) -> io::Result<Vec<u8>> {
 }
 
 fn normalized_evidence(root: &Path) -> Evidence {
-    use aot_tuner::fingerprint::{CpuIdentity, CpuVendor};
+    use aot_tuner::fingerprint::{CpuIdentity, CpuVendor, Distribution};
     use std::collections::{BTreeMap, BTreeSet};
 
     let proc_read = |path: &str| {
@@ -285,6 +336,7 @@ fn normalized_evidence(root: &Path) -> Evidence {
         pci_gpus: pci_gpus(&root.join("sys")),
         ..Evidence::default()
     };
+    evidence.software.distribution = Distribution::read(root);
     if let Some(release) = proc_read("proc/sys/kernel/osrelease") {
         let numeric = release.trim().split('-').next().unwrap_or_default();
         let version: Option<Vec<u32>> = numeric.split('.').map(|part| part.parse().ok()).collect();

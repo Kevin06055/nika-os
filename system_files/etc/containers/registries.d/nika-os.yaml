@@ -1,0 +1,4 @@
+# Without this the signature is never fetched and the policy rejects every update.
+docker:
+  ghcr.io/kevin06055/nika-os:
+    use-sigstore-attachments: true

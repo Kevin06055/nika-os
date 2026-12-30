@@ -186,6 +186,13 @@ pub fn load(store: &Path, h_hw: Hash) -> io::Result<Option<Calibration>> {
 /// The cache for this machine, else its schema-1 cache rebound to the current
 /// `h_hw`. The flag reports a rebound entry, which the caller may persist; the
 /// old file stays for a rollback.
+/// Reads an entry measured into another store on this machine.
+pub fn import(file: &Path, h_hw: Hash) -> io::Result<Calibration> {
+    let entry: Calibration = read_limited(File::open(file)?)?;
+    entry.validate(h_hw)?;
+    Ok(entry)
+}
+
 pub fn load_compatible(
     store: &Path,
     hashes: FingerprintHashes,

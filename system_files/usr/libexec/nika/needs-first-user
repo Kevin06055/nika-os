@@ -1,0 +1,3 @@
+#!/usr/bin/bash
+# Succeeds when no regular account exists, so first-boot setup has to create one.
+exec awk -F: '$3 >= 1000 && $3 < 60000 { found = 1 } END { exit found }' "${1:-/etc/passwd}"

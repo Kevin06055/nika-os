@@ -1,0 +1,16 @@
+[Unit]
+Description=Nika profile switch requests
+Documentation=https://github.com/Kevin06055/Nika
+ConditionPathExists=/usr/libexec/nika/aot_tuner
+
+[Socket]
+ListenStream=/run/nika/aotd.sock
+SocketGroup=wheel
+SocketMode=0660
+Accept=yes
+MaxConnections=4
+
+# Not enabled in the image: /usr/libexec/nika/tune-setup enables it once a user
+# has approved plans.
+[Install]
+WantedBy=sockets.target

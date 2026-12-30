@@ -2,6 +2,7 @@
 FROM scratch AS ctx
 COPY build_files /
 COPY system_files /system_files
+COPY cosign.pub /cosign.pub
 
 # Build the AOT tuner in a Fedora 45 builder stage so its glibc matches Bazzite's.
 FROM quay.io/fedora/fedora:45 AS aot-builder
@@ -54,6 +55,7 @@ RUN chmod 0755 /usr/libexec/nika/aot_tuner \
     && ln -s aot_tuner /usr/libexec/nika/aot_tune
 
 # Enable SSH by default so test VMs are reachable over the forwarded SSH port.
+# It accepts keys only; see system_files/etc/ssh/sshd_config.d/40-nika.conf.
 RUN systemctl enable sshd.service
 
 ### [IM]MUTABLE /opt

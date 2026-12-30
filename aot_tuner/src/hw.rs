@@ -393,6 +393,19 @@ pub struct Graphics {
 }
 
 impl Graphics {
+    /// The device a renderer should pick by default: a discrete GPU over an
+    /// integrated one, and a software rasterizer only when nothing else exists.
+    /// Advisory: the presenter reports the device it really used.
+    pub fn preferred(&self) -> Option<&GraphicsDevice> {
+        self.devices.iter().min_by_key(|device| match device.device_type {
+            DeviceType::Discrete => 0,
+            DeviceType::Integrated => 1,
+            DeviceType::Virtual => 2,
+            DeviceType::Other => 3,
+            DeviceType::Cpu => 4,
+        })
+    }
+
     fn new(status: ProbeStatus, devices: Vec<GraphicsDevice>) -> Self {
         Self {
             schema: 1,

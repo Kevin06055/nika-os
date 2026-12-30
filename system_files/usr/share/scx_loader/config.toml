@@ -1,5 +1,5 @@
-# Empty default_sched keeps the standard kernel scheduler active until Nika switches profile.
-default_sched = ""
+# No default_sched: the standard kernel scheduler stays active until something asks
+# for another. An empty name is a parse error that stops scx_loader from starting.
 default_mode = "Auto"
 
 [scheds.scx_lavd]

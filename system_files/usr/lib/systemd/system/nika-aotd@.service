@@ -1,0 +1,21 @@
+[Unit]
+Description=Nika profile switch session
+Documentation=https://github.com/Kevin06055/Nika
+Wants=nika-workload-cgroup.service
+After=nika-workload-cgroup.service
+
+[Service]
+# One connection to nika-aotd.socket. It can only select a stored plan that was
+# already approved, and it ends when the client disconnects.
+ExecStart=/usr/libexec/nika/aot_tuner serve --out-dir /var/lib/aot-tune --workload nika-interactive
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+# A session holds the journal lock, so an idle client must not keep it.
+RuntimeMaxSec=60
+
+NoNewPrivileges=true
+ProtectHome=true
+PrivateTmp=true
+StateDirectory=aot-tune
+StateDirectoryMode=0700

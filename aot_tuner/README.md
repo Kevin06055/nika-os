@@ -25,6 +25,37 @@ A fixture is a JSON object with the same typed fields as `calibration.json`’s 
 
 `launch-profile` returns a versioned JSON record (schema 2) keyed by the plan hash. Its CPU list, latency sensitivity, NUMA locality hint, THP choice, IRQ policy, frame pacing, hugepage advice, and scheduler choice are inputs for a launcher or daemon. The interactive profile can favor measured lower-latency LLC domains and a deadline I/O scheduler. The relinked profile adjusts EPP using calibration thresholds. IRQ placement remains under the existing system policy. Kernel affinity writes target the cgroup v2 `aot-tune-workload` and apply to processes already assigned to it. [Linux cgroup v2 cpusets](https://docs.kernel.org/admin-guide/cgroup-v2.html)
 
+## Setting up a machine
+
+`/usr/libexec/nika/tune-setup`, run as the desktop user, does the whole sequence below and asks before it applies anything. By hand:
+
+~~~text
+aot_tuner calibrate --workload nika-interactive --out-dir ~/.local/share/nika/aot-tune
+sudo aot_tuner compile --workload nika-interactive --calibration <calibration_path from the first command>
+sudo aot_tuner apply --workload nika-interactive --profile balanced --approve-plan <hash>
+sudo aot_tuner approve-profile --workload nika-interactive --profile performance --approve-plan <hash>
+sudo aot_tuner approve-profile --workload nika-interactive --profile battery --approve-plan <hash>
+sudo systemctl enable --now nika-aotd.socket
+~~~
+
+Two stores are needed because calibration refuses to run as root, while `/var/lib/aot-tune` is readable by root only. `compile --calibration` takes the measurements across after checking their digest and hardware. Root rebuilds the plans, so nothing else from the user's store is trusted, and the same measurements give the same plan hashes. The user's own store stays readable for `launch-profile`.
+
+The first `apply` matters: a switch touches only controls that an `apply` took ownership of. Repeat the sequence after an update that changes the kernel or a driver. Calibration is reused; plans are rebuilt and need approval again.
+
+## Starting a game
+
+~~~text
+/usr/libexec/nika/ps1-launch <performance|balanced|battery> <nika_ps1_player> [player arguments]
+~~~
+
+This is the contract between a launcher and the tuner:
+
+1. **Switch.** `aot_tuner request-profile <mode>` asks `nika-aotd.socket` (`/run/nika/aotd.sock`, group `wheel`) and prints the switch report. It needs no root, and can only select a plan that was already approved.
+2. **Read the guard.** `aot_tuner pacing-guard` turns that report into `clear`, `downgrade` or `yield`. A refused or unreadable switch is `yield`. Without the socket the tuner holds nothing, so the guard is `clear`. A `NIKA_PACING_GUARD` that is already set wins; an unknown value counts as `yield`.
+3. **Start the player** with `--power-mode <mode> --pacing-guard <guard> --limiter-owner guest_runtime`, and with `NIKA_PACING_GUARD` exported. The flags are left out for headless or unpaced runs, when the caller already chose a mode, and for players that do not list them in `--help`.
+
+`launch-profile` is for a launcher that wants the CPU list, hugepage advice or upload path as well. A Vulkan host adds `--present-path vulkan-host --surface-report <runner log>` once it has shown frames. The PS1 player has no Vulkan surface, so it takes no surface report.
+
 ## Power modes and pacing
 
 `src/power.rs` holds one baseline (balanced) and a delta per mode. Every mode sets THP to `madvise` and `vm.compaction_proactiveness` to `0`, and tells launchers to request hugepages with `MADV_HUGEPAGE`. Scheduler choices are `scx_lavd` gaming (performance), `scx_bpfland` auto (balanced), and `scx_lavd` powersave (battery); the tuner reports them and does not switch schedulers.
@@ -89,7 +120,9 @@ A presenter hands over its surface as JSON. The fallback that only knows the GPU
 
 ## Contention with power daemons
 
-The tuner yields CPU policy, boost, ASPM, and GPU runtime power controls when `power-profiles-daemon`, `tuned`, `tuned-ppd`, `tlp`, or `auto-cpufreq` is running, and NVIDIA GPU controls when `nvidia-powerd` is running. It also yields any of these controls whose value changed behind it. Both cases are journalled as `contested` records and reported with state `contested`. A daemon record lifts when the daemon exits. A drifted control stays released until a reviewed `apply` or a `revert`. Older binaries cannot read a journal that contains these records or the compaction target.
+The tuner yields CPU policy, boost, ASPM, and GPU runtime power controls when `power-profiles-daemon`, `tuned`, `tuned-ppd`, `tlp`, or `auto-cpufreq` is running, and NVIDIA GPU controls when `nvidia-powerd` is running. It also yields any of these controls whose value changed behind it. Both cases are journalled as `contested` records and reported with state `contested`. A daemon record lifts when the daemon exits. A drifted control stays released until a reviewed `apply` or a `revert`. Swappiness and the dirty ratios are yielded only on drift: Bazzite's `tuned` writes them when a profile that sets them is selected, not while it merely runs.
+
+Bazzite runs `tuned` and `tuned-ppd`, and its NVIDIA images enable `nvidia-powerd`. So on a stock install the tuner manages memory, storage and CPU affinity, and leaves CPU frequency, boost, ASPM and GPU power to those daemons. Older binaries cannot read a journal that contains these records or the compaction target.
 
 ## Hardware discovery and the fingerprint
 
@@ -105,6 +138,12 @@ Fingerprint schema 2 binds three things:
 
 Each Vulkan device gets a memory class: `uma_shared` (integrated or CPU), `discrete_rebar` (one host-visible device-local heap covers at least 90% of all device-local memory) or `discrete_split`. A report without memory data leaves a discrete device unclassified. The Vulkan section has its own `graphics_hash` and stays out of the hashes above, because it depends on the loader, the drivers and the user running the probe. Device and driver UUIDs are not read.
 
+`hardware.gpu` is empty in a live report. It holds only GPUs given in supplied evidence. Discovery fills `pci_gpus`, and `h_hw` covers both, so plans follow the real GPU; copying one into the other would change the hashes of every existing plan. `software.distribution` comes from `/etc/os-release`, then `/usr/lib/os-release`, and is left out of every hash for the same reason.
+
+`preferred_gpu` is the device a renderer should choose by default: discrete, then integrated, then virtual, and a software rasterizer only when nothing else exists. It is advice. The presenter's surface report names the device that was really used, and the pacing contract follows that one. On a hybrid laptop without such a report the memory class stays unknown and uploads are staged, which works on both GPUs.
+
+A virtual machine may have no cpufreq and report microcode `0xffffffff`. Compilation then skips the missing controls and lists them.
+
 A GPU mode switch that removes a device from the PCI bus changes `h_hw`, so each mode needs its own calibrated and approved plans. The journal is unaffected.
 
 ### Presentation metadata
@@ -113,13 +152,7 @@ A GPU mode switch that removes a device from the PCI bus changes `h_hw`, so each
 
 ### `vulkaninfo` in the image
 
-Neither `Containerfile` nor `build_files/build.sh` installs `vulkan-tools`, so `/usr/bin/vulkaninfo` comes from the Bazzite base image or not at all. Bazzite's `build_files/bazzite/07-install-packages.sh` on its `main` branch installs `vulkan-tools`. The built `bazzite-nvidia-open:stable` image has not been inspected. To check it:
-
-~~~text
-podman run --rm ghcr.io/ublue-os/bazzite-nvidia-open:stable rpm -qf /usr/bin/vulkaninfo
-~~~
-
-Without the tool, the probe reports `missing` and nothing else changes.
+Bazzite installs `vulkan-tools`. `build_files/build.sh` adds it if that ever changes, and the live ISO build stops when `vulkaninfo` is missing. Without the tool, the probe reports `missing` and nothing else changes.
 
 ## Reboots
 
@@ -149,7 +182,7 @@ A reviewed ordinary `apply` enrolls eligible resources and approves the applied 
 
 For an in-process Rust caller, load a `PreparedSwitch` with `PreparedSwitch::decode` and keep the same `Runtime` and `FsBackend` across `Runtime::switch_prepared` calls. The session keeps positioned read and write descriptors open and uses a 256-byte stack buffer for ordinary kernel attributes. It rechecks typed routes, file identity, ownership, and the capability checks needed for each write. Prerequisites are verified before their dependents run. Independent writes share the final readback pass. [Linux sysfs attribute I/O](https://docs.kernel.org/filesystems/sysfs.html)
 
-For a launcher or compositor process, start `aot_tuner serve --out-dir <store> --workload <workload>` once, with `--sysroot <fixture>` for a fixture. It loads the three prepared profiles. Send `performance`, `balanced`, or `battery` as one line per request and read one JSON reply per request. Each selected profile still requires its recorded approval. Send `quit` or close stdin to release the journal lock before running a separate `revert` or `recover`. Windows fixture sessions hold their open control files against replacement until the session ends. In-place edits remain observable.
+For a launcher or compositor process, start `aot_tuner serve --out-dir <store> --workload <workload>` once, with `--sysroot <fixture>` for a fixture. It loads the prepared profiles that exist and fails if there are none; a known profile without a plan answers `profile_not_compiled`. Send `performance`, `balanced`, or `battery` as one line per request and read one JSON reply per request. Each selected profile still requires its recorded approval. Send `quit` or close stdin to release the journal lock before running a separate `revert` or `recover`. Windows fixture sessions hold their open control files against replacement until the session ends. In-place edits remain observable.
 
 ## Timing
 
@@ -182,9 +215,9 @@ Windows changed-switch preflight fell from 12,541 µs to 670 µs at the median. 
 
 ## Image integration and safety boundaries
 
-`nika-os` builds this workspace with `cargo build --release --locked` in a Fedora 45 builder stage of `Containerfile` and copies only the binary to `/usr/libexec/nika/aot_tuner` (mode `0755`), with `/usr/libexec/nika/aot_tune` kept as a compatibility symlink. The default `--out-dir` is `/var/lib/aot-tune`, matching the WAL path and `nika-aotd.service`'s `StateDirectory=aot-tune` (`StateDirectoryMode=0700`). The image build runs both names once, and the live ISO build stops if its base image lacks the tuner, `vulkaninfo` or the cgroup unit. On a fresh install a missing `runtime.wal` is treated as an empty journal and initialized on first use.
+`nika-os` builds this workspace with `cargo build --release --locked` in a Fedora 45 builder stage of `Containerfile` and copies only the binary to `/usr/libexec/nika/aot_tuner` (mode `0755`), with `/usr/libexec/nika/aot_tune` kept as a compatibility symlink. The default `--out-dir` is `/var/lib/aot-tune`, matching the WAL path and `nika-aotd@.service`'s `StateDirectory=aot-tune` (`StateDirectoryMode=0700`). The image build runs both names once, and the live ISO build stops if its base image lacks the tuner, `vulkaninfo` or the cgroup unit. On a fresh install a missing `runtime.wal` is treated as an empty journal and initialized on first use.
 
-`aot_tuner serve` is a stdin/stdout session server for the launcher/compositor, not a boot daemon. The unit is installed but not enabled at boot. It is skipped until `/var/lib/aot-tune` holds something, because `serve` fails without compiled plans; with them, systemd's `StandardInput=null` gives it EOF at once and it exits `0`. Launchers should spawn their own `serve` process with piped stdin/stdout once profiles are compiled and approved.
+`aot_tuner serve` speaks over standard input and output. `nika-aotd.socket` starts one `nika-aotd@.service` per connection with the connection as both, so nothing runs between switches. A session holds the journal lock and is stopped after 60 seconds. The socket is not enabled in the image; `tune-setup` enables it. These units replace `nika-aotd.service`, whose `serve` got no input and exited at once. They do not depend on `scx_loader.service`, because the tuner only recommends a scheduler.
 
 Tier 3 changes (kernel builds, kernel arguments, or image variant changes) stay recommendation-only on immutable `bootc`; the tuner never performs runtime kernel builds, and `Consent::approve` refuses that tier. `src/scx.rs` keeps the `org.scx.Loader` names and mode numbers behind a mock; no live D-Bus client is wired in, so default and offline builds do not depend on `zbus`.
 

@@ -65,6 +65,7 @@ impl Options {
                 (_, Some("--profile")) => "profile",
                 (_, Some("--workload")) => "workload",
                 (_, Some("--out-dir")) => "out-dir",
+                ("compile", Some("--calibration")) => "calibration",
                 ("calibrate" | "compile" | "plan", Some("--calibration-fixture")) => {
                     "calibration-fixture"
                 }
@@ -162,7 +163,6 @@ impl Options {
 
     /// A stored plan, falling back to one compiled under fingerprint schema 1.
     fn stored(&self, profile: Profile, hashes: FingerprintHashes) -> PathBuf {
-        let present = |path: &Path| path.exists() || path.with_extension("fastplan").exists();
         let current = self.destination(profile, hashes.h_hw);
         if present(&current) {
             return current;
@@ -359,6 +359,10 @@ pub(crate) fn run(command: &str, args: impl Iterator<Item = OsString>) -> CliRes
     }
 }
 
+fn present(path: &Path) -> bool {
+    path.exists() || path.with_extension("fastplan").exists()
+}
+
 fn load_prepared(
     path: &Path,
     backend: &FsBackend,
@@ -386,8 +390,10 @@ fn serve(options: &Options, backend: &mut FsBackend, hashes: FingerprintHashes) 
     }
     let plans: Vec<_> = PROFILES
         .iter()
-        .map(|&profile| {
-            let plan = load_prepared(&options.stored(profile, hashes), backend, hashes)?;
+        .map(|&profile| (profile, options.stored(profile, hashes)))
+        .filter(|(_, path)| present(path))
+        .map(|(profile, path)| {
+            let plan = load_prepared(&path, backend, hashes)?;
             if plan.artifact().plan.profile != profile
                 || plan.artifact().workload() != options.workload
             {
@@ -397,6 +403,9 @@ fn serve(options: &Options, backend: &mut FsBackend, hashes: FingerprintHashes) 
             Ok(plan)
         })
         .collect::<CliResult<_>>()?;
+    if plans.is_empty() {
+        return Err("No compiled plans for this machine and workload.".into());
+    }
     let mut runtime = Runtime::for_backend(backend, hashes)?;
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
@@ -424,7 +433,13 @@ fn serve(options: &Options, backend: &mut FsBackend, hashes: FingerprintHashes) 
                 }
             }
         } else {
-            serde_json::to_writer(&mut output, &json!({"error": "unknown_profile"}))?;
+            let known = PROFILES.iter().any(|&profile| name(profile) == command);
+            let error = if known {
+                "profile_not_compiled"
+            } else {
+                "unknown_profile"
+            };
+            serde_json::to_writer(&mut output, &json!({"error": error}))?;
         }
         output.write_all(b"\n")?;
         output.flush()?;
@@ -446,7 +461,17 @@ fn compile_command(
         || options.path("calibration-fixture").is_some();
     let snapshot = std::cell::OnceCell::new();
     let discovered = || snapshot.get_or_init(|| Snapshot::capture(backend));
-    let (calibration, reused) = if let Some((existing, rebound)) =
+    let (calibration, reused) = if let Some(file) = options.path("calibration") {
+        if plan_only || calibrate {
+            return Err(USAGE.into());
+        }
+        let entry = calibration::import(file, hashes.h_hw)?;
+        if backend.is_live() && entry.evidence.source == Source::Fixture {
+            return Err("Fixture calibration cannot generate live profiles.".into());
+        }
+        calibration::persist(&calibration::path(options.store(), hashes.h_hw), &entry)?;
+        (Some(entry), false)
+    } else if let Some((existing, rebound)) =
         calibration::load_compatible(options.store(), hashes)?
     {
         if rebound && !plan_only {

@@ -263,8 +263,16 @@ pub(crate) fn format_cpus(cpus: &std::collections::BTreeSet<u16>) -> String {
 }
 
 impl Target {
-    /// Controls that power daemons manage. An outside change to one of these
-    /// means another owner, so the tuner yields it.
+    /// Controls another service may legitimately change. An outside change to one
+    /// of these means another owner, so the tuner yields it. Besides power, tuned's
+    /// `throughput-performance` profile sets swappiness and the dirty ratios, but
+    /// only when that profile is selected, so a running tuned alone does not
+    /// contest them.
+    pub fn externally_managed(self) -> bool {
+        self.power_managed() || matches!(self, Self::Swappiness | Self::DirtyRatios)
+    }
+
+    /// Controls a running power daemon owns.
     pub fn power_managed(self) -> bool {
         matches!(
             self,
@@ -354,8 +362,9 @@ const CPU: &str = "sys/devices/system/cpu/cpufreq";
 const CGROUP: &str = "sys/fs/cgroup";
 const WORKLOAD: &str = "sys/fs/cgroup/aot-tune-workload";
 /// Process names as `/proc/<pid>/comm` reports them (truncated to 15 bytes).
-/// The list is unverified against a live Bazzite session; a daemon it misses is
-/// still caught by the drift readback.
+/// `tuned` and `tuned-ppd` are scripts, whose comm is the script's own name; they
+/// are what Bazzite runs, and its NVIDIA images also enable `nvidia-powerd`. A
+/// daemon missing here is still caught by the drift readback.
 const POWER_DAEMONS: &[&str] = &[
     "power-profiles-",
     "power-profiles-daemon",

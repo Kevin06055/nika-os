@@ -1,0 +1,46 @@
+#!/usr/bin/bash
+# Usage: ps1-launch <performance|balanced|battery> PLAYER [ARGUMENT...]
+#
+# Switches the tuner to the profile, then starts nika_ps1_player with the matching
+# pacing flags. The guard comes from NIKA_PACING_GUARD when that is set, otherwise
+# from the switch report. The player also inherits it as NIKA_PACING_GUARD.
+set -euo pipefail
+
+tuner=${NIKA_TUNER:-/usr/libexec/nika/aot_tuner}
+socket=${NIKA_AOTD_SOCKET:-/run/nika/aotd.sock}
+
+if (( $# < 2 )) || [[ ! $1 =~ ^(performance|balanced|battery)$ ]]; then
+    sed -n '2s/^# //p' "$0" >&2
+    exit 2
+fi
+profile=$1
+player=$2
+shift 2
+
+if [[ -n ${NIKA_PACING_GUARD+set} ]]; then
+    guard=$NIKA_PACING_GUARD
+elif [[ -S $socket ]]; then
+    # Prints "yield" when the service refuses or does not answer.
+    guard=$({ "$tuner" request-profile "$profile" --socket "$socket" || true; } |
+        "$tuner" pacing-guard) || true
+else
+    # Without the service the tuner holds no controls to contest.
+    guard=clear
+fi
+[[ $guard =~ ^(clear|downgrade|yield)$ ]] || guard=yield
+export NIKA_PACING_GUARD=$guard
+
+flags=(--power-mode "$profile" --pacing-guard "$guard" --limiter-owner guest_runtime)
+for argument in "$@"; do
+    case $argument in
+        # The player refuses a power mode without a paced window, and an explicit
+        # mode from the caller wins.
+        --headless | --no-pace | --power-mode | --pacing-guard | --limiter-owner) flags=() ;;
+    esac
+done
+# Players built before these flags existed would refuse to start.
+if (( ${#flags[@]} )); then
+    help=$("$player" --help 2>&1) || true
+    [[ $help == *--power-mode* && $help == *--pacing-guard* ]] || flags=()
+fi
+exec "$player" "${flags[@]}" "$@"

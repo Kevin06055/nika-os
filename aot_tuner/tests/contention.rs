@@ -289,3 +289,46 @@ fn recovery_does_not_overwrite_a_control_a_daemon_now_owns() {
     assert_eq!(read(temp.path(), GOVERNOR), "performance");
     assert_eq!(read(temp.path(), SWAPPINESS), "42");
 }
+
+/// Bazzite's tuned writes these when the desktop selects Performance. That is
+/// another owner, not damage, so an interrupted switch must still recover.
+#[test]
+fn memory_settings_changed_by_tuned_are_yielded() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut backend = fixture(root);
+    let artifact = performance(&backend);
+    let mut runtime = Runtime::for_backend(&backend, hashes()).unwrap();
+    apply(&mut runtime, &mut backend, &artifact);
+    files(root, &[(SWAPPINESS, "10")]);
+    let report = apply(&mut runtime, &mut backend, &artifact);
+    assert_eq!(report.state, State::Contested);
+    assert_eq!(
+        cause_of(&report, |target| target == Target::Swappiness),
+        Some(&Cause::Drift)
+    );
+    assert_eq!(report.pacing_guard, Guard::Clear);
+    assert_eq!(read(root, SWAPPINESS), "10");
+}
+
+#[test]
+fn a_crash_followed_by_a_tuned_write_still_recovers() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut backend = fixture(root);
+    let artifact = performance(&backend);
+    let hash = artifact.validated_hash().unwrap();
+    let mut runtime = Runtime::for_backend(&backend, hashes()).unwrap();
+    let crash = Fault::Crash(CrashPoint::BeforeCommit);
+    assert!(matches!(
+        runtime.apply(&mut backend, &artifact, hash, crash),
+        Err(Error::Interrupted(_))
+    ));
+    drop(runtime);
+    files(root, &[(SWAPPINESS, "10")]);
+    let mut runtime = Runtime::for_backend(&backend, hashes()).unwrap();
+    let report = runtime.recover(&mut backend, Fault::None).unwrap();
+    assert_eq!(report.state, State::Contested);
+    assert_eq!(read(root, SWAPPINESS), "10");
+    assert_eq!(read(root, GOVERNOR), "powersave");
+}

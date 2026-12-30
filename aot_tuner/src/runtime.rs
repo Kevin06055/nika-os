@@ -1222,7 +1222,7 @@ fn prepare(
 
 /// Turn a skip into a contention record when another owner holds the control.
 fn yield_to(backend: &impl Backend, report: &mut Report, target: Target, reason: Skip) -> Skip {
-    let drift = reason == Skip::ForeignModified && target.power_managed();
+    let drift = reason == Skip::ForeignModified && target.externally_managed();
     if reason != Skip::Contested && !drift {
         return reason;
     }
@@ -1274,7 +1274,7 @@ fn restore(backend: &mut impl Backend, change: &Change) -> Result<Restore, Error
                 && current.primary == change.after.primary
                 && current.secondary.as_deref() == Some("performance")));
     if current != change.after && !coupled && current != change.before {
-        if !change.target.power_managed() {
+        if !change.target.externally_managed() {
             return Err(recovery);
         }
         return Ok(Restore::Yielded(Contention {

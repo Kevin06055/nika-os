@@ -1,0 +1,46 @@
+#!/usr/bin/bash
+# Measures this machine, shows the resulting plans and, once confirmed, applies
+# them. Run it as your own user after installing and after each system update; an
+# update invalidates the old plans but keeps the measurements.
+#
+# Calibration refuses to run as root, and the system store belongs to root. Only
+# the measurements cross over: root rebuilds the plans, which must hash the same.
+set -euo pipefail
+
+tuner=${NIKA_TUNER:-/usr/libexec/nika/aot_tuner}
+store=${XDG_DATA_HOME:-$HOME/.local/share}/nika/aot-tune
+workload=(--workload nika-interactive)
+
+measured=$("$tuner" calibrate "${workload[@]}" --out-dir "$store")
+calibration=$(jq -er .calibration_path <<<"$measured")
+plans=$(sudo "$tuner" compile "${workload[@]}" --calibration "$calibration")
+
+hashes='map({(.profile): .plan_hash}) | add'
+if [[ $(jq -cS ".plans | $hashes" <<<"$measured") != $(jq -cS "$hashes" <<<"$plans") ]]; then
+    echo "Root built different plans from the same measurements; nothing was applied." >&2
+    exit 1
+fi
+
+for profile in performance balanced battery; do
+    echo "== $profile"
+    hash=$(jq -er --arg p "$profile" '.[] | select(.profile == $p).plan_hash' <<<"$plans")
+    sudo "$tuner" apply "${workload[@]}" --profile "$profile" --dry-run |
+        jq -r '.plan.steps[] | "  \(.target | tostring): \(.value | [.primary, .secondary // empty] | join(" / "))"'
+    echo "  plan $hash"
+done
+
+read -rp "Apply balanced now and allow switching between all three? [yes/no] " answer
+if [[ $answer != yes ]]; then
+    echo "Nothing was applied." >&2
+    exit 1
+fi
+
+# The first apply takes ownership of the controls; a switch touches only those.
+for profile in balanced performance battery; do
+    hash=$(jq -er --arg p "$profile" '.[] | select(.profile == $p).plan_hash' <<<"$plans")
+    command=approve-profile
+    [[ $profile != balanced ]] || command=apply
+    sudo "$tuner" "$command" "${workload[@]}" --profile "$profile" --approve-plan "$hash"
+done
+sudo systemctl enable --now nika-aotd.socket
+echo "Done. Undo everything with: sudo systemctl disable --now nika-aotd.socket; sudo $tuner revert"

@@ -1,6 +1,9 @@
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fmt;
+use std::fs::File;
+use std::io::Read;
+use std::path::Path;
 
 /// Hash-bound schemas use strings, booleans, and exactly representable JSON integers.
 /// Canonical bytes are RFC 8785 JSON, encoded as UTF-8 without a trailing newline.
@@ -75,6 +78,8 @@ pub struct Hardware {
     pub memory_mib: Option<u32>,
     pub memory_modules_mib: Vec<u32>,
     pub storage: Vec<DeviceModel>,
+    /// GPUs given in supplied evidence. Discovery leaves this empty and fills
+    /// `Evidence::pci_gpus`; `h_hw` covers both, so read them together.
     pub gpu: Vec<DeviceModel>,
 }
 
@@ -82,6 +87,8 @@ pub struct Hardware {
 #[serde(default)]
 pub struct Software {
     pub kernel: Option<[u32; 3]>,
+    /// Descriptive only, and left out of every hash: the kernel and driver
+    /// versions already bind a plan, and earlier binaries always hashed `null`.
     pub distribution: Option<Distribution>,
     pub gpu_drivers: Vec<DriverVersion>,
     pub storage_drivers: Vec<DriverVersion>,
@@ -92,7 +99,51 @@ pub struct Software {
 pub enum Distribution {
     Arch,
     CachyOs,
+    Fedora,
+    Bazzite,
+    Other,
 }
+
+impl Distribution {
+    /// Reads os-release below `root`. An unknown `ID` falls back to the first
+    /// known name in `ID_LIKE`, which is how an image derived from Bazzite reads.
+    pub fn read(root: &Path) -> Option<Self> {
+        ["etc/os-release", "usr/lib/os-release"]
+            .iter()
+            .find_map(|path| {
+                let mut text = String::new();
+                File::open(root.join(path))
+                    .ok()?
+                    .take(MAX_OS_RELEASE_BYTES)
+                    .read_to_string(&mut text)
+                    .ok()?;
+                Self::parse(&text)
+            })
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        let field = |key: &str| {
+            text.lines()
+                .filter_map(|line| line.trim().split_once('='))
+                .find(|(name, _)| *name == key)
+                .map(|(_, value)| value.trim_matches(['"', '\'']))
+        };
+        let id = field("ID")?;
+        let like = field("ID_LIKE").unwrap_or_default();
+        std::iter::once(id)
+            .chain(like.split_whitespace())
+            .find_map(|name| match name {
+                "arch" => Some(Self::Arch),
+                "cachyos" => Some(Self::CachyOs),
+                "fedora" => Some(Self::Fedora),
+                "bazzite" => Some(Self::Bazzite),
+                _ => None,
+            })
+            .or(Some(Self::Other))
+    }
+}
+
+const MAX_OS_RELEASE_BYTES: u64 = 16 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct DriverVersion {
@@ -182,6 +233,10 @@ impl Fingerprint {
 
     pub fn hashes(&self) -> serde_json::Result<FingerprintHashes> {
         let hardware = &self.hardware;
+        let software = Software {
+            distribution: None,
+            ..self.software.clone()
+        };
         // Kernels reserve slightly different amounts of the installed memory.
         let memory_gib = hardware.memory_mib.map(|mib| mib.div_ceil(1024));
         let mut gpus: Vec<_> = hardware.gpu.iter().chain(&self.pci_gpus).collect();
@@ -205,7 +260,7 @@ impl Fingerprint {
         processors.sort_unstable();
         processors.dedup();
         Ok(FingerprintHashes {
-            full: Hash::of(&("full", SCHEMA, h_hw, &self.software))?,
+            full: Hash::of(&("full", SCHEMA, h_hw, &software))?,
             h_hw,
             platform: Hash::of(&(
                 "platform",
@@ -214,11 +269,11 @@ impl Fingerprint {
                 memory_gib,
                 &hardware.board,
             ))?,
-            legacy: self.legacy_hashes()?,
+            legacy: self.legacy_hashes(&software)?,
         })
     }
 
-    fn legacy_hashes(&self) -> serde_json::Result<LegacyHashes> {
+    fn legacy_hashes(&self, software: &Software) -> serde_json::Result<LegacyHashes> {
         #[derive(Serialize)]
         struct SchemaOne<'a> {
             schema: u32,
@@ -229,7 +284,7 @@ impl Fingerprint {
             full: Hash::of(&SchemaOne {
                 schema: 1,
                 hardware: &self.hardware,
-                software: &self.software,
+                software,
             })?,
             h_hw: Hash::of(&(1u32, &self.hardware))?,
         })
