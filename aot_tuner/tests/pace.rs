@@ -192,6 +192,35 @@ fn present_feedback_needs_a_surface_that_was_exercised() {
 }
 
 #[test]
+fn presenter_reports_are_read_under_the_old_and_new_fence_names() {
+    let direct: ExercisedSurface =
+        serde_json::from_str(include_str!("fixtures/presenter-present-wait2.json")).unwrap();
+    assert_eq!(
+        direct,
+        ExercisedSurface {
+            image_count: 2,
+            completed_waits: 59,
+            ..exercised(0x10de, 0x27e0)
+        }
+    );
+
+    // Commit 6A still writes `acquire_fence` for its render fence.
+    let old = include_str!("fixtures/presenter-render-fence-old-name.json");
+    let new = old.replace("acquire_fence", "render_fence");
+    let parse = |text: &str| serde_json::from_str::<ExercisedSurface>(text).unwrap();
+    assert_eq!(parse(old), parse(&new));
+    let fallback = parse(old);
+    assert_eq!(fallback.wait_method, WaitMethod::RenderFence);
+    assert_eq!(serde_json::to_string(&fallback).unwrap(), new.trim_end());
+    let contract = Contract::new(&Request {
+        surface: Some(&fallback),
+        ..vulkan(Profile::Balanced, LimiterOwner::NikaPace)
+    })
+    .unwrap();
+    assert_eq!(contract.feedback, Feedback::ClockOnly);
+}
+
+#[test]
 fn the_upload_path_follows_the_memory_class_of_the_device_in_use() {
     let hybrid = graphics(HYBRID);
     let partial = graphics(PARTIAL);

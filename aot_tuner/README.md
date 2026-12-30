@@ -41,7 +41,7 @@ Only one component may limit the frame rate. `launch-profile --limiter <none|nik
 | `vulkan-host` | `nika-pace` | Waits within the mode's budget |
 | `vulkan-host` | `gamescope`, `driver-low-latency` or `none` | Observes |
 
-The PS1 player blits through X11 or GDI and runs its own guest and presenter clocks. Each of those spins for a fixed 700 µs in every power mode, so the battery rule of no spinning does not reach the PS1 player until its source changes.
+The PS1 player blits through X11 or GDI and runs its own guest and presenter clocks. Started with `--power-mode` and `--pacing-guard`, those clocks follow the same budgets as `nika_pace`. Without a mode, or on a player older than Commit 6A, they spin for up to 700 µs whatever the power mode.
 
 On Vulkan, `nika_pace` waits on the clock alone until its own presenter hands over a surface that has completed a present wait. The `presentation` section of `discover`, or a saved report, never counts as that. `--vulkan-report` supplies the memory class, which picks shared, direct or staged uploads; an unknown class uses staging. State keyed to `graphics_hash` also carries `device_hash`, which leaves the memory class out. That separates a reclassified device, such as a partial aperture moving to `discrete_split`, from a new device or driver.
 
@@ -58,7 +58,11 @@ Switch reports carry `pacing_guard` when CPU power controls are contested. `down
 | `slice_overrun` | At least 1% of guest slices exceed one frame |
 | `audio_underrun` | Any source or device underrun |
 
-The frame limits come from the player's own verification check. What cannot be judged is listed in `unmeasured`. The player publishes no slice timing, so `slice_overrun` is always there for now. `telemetry::Recorder` takes live samples from the guest, presenter and audio threads for when a host sends them.
+The frame limits come from the player's own verification check. What cannot be judged is listed in `unmeasured`. An uncapped or headless run still shows its slices, but they are not judged, because such a frame need not hold a frame of console time. `telemetry::Recorder` takes live samples from the guest, presenter and audio threads for when a host sends them.
+
+The player's `[NIKA-PS1-SLICE]` line counts guest work only. Time blocked on a full audio queue is reported beside it as `audio_wait_ns` and never makes an overrun. Its `[NIKA-PS1-PACING]` line fills `pacing`: the budget, the spinning done, and `overspent` when the average frame spun longer than the budget. `matches_policy` is false when the player's budget differs from this tuner's for the same mode and guard, since each keeps its own copy of the table.
+
+A presenter hands over its surface as JSON. The fallback that only knows the GPU finished drawing is `render_fence`. The older name `acquire_fence`, which Commit 6A still writes, is read as the same method.
 
 `pace::suppress` answers a spike with one step that only lowers the budget. An overrun or underrun halves the spin. A late frame whose work fit halves the sleep bound, down to 1 ms. Without slice or audio data it changes nothing.
 

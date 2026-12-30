@@ -1,0 +1,4 @@
+# Captured from the PS1 player (Nika commit 6A) running a synthetic test guest.
+[NIKA-PS1-SLICE] unit=guest_frame count=60 overruns=0 budget_ms=20.0000 mean_ms=3.9840 p50_ms=3.7672 p99_ms=10.2019 max_ms=10.2019 audio_wait_ms=0.4114
+[NIKA-PS1-AUDIO] backend=disabled underruns=0 overflows=0 dropped_frames=0 device_underruns=0 device_errors=0 queued_frames=0 peak_queued_frames=0 backpressure_waits=0 stretched_periods=0 trimmed_frames=0 audio_latency_ms=0 correction_ppm=0
+[NIKA-PS1-PLAYER] backend=headless frames=60 entry=0x80010000 last_pc=0x80010148 exit_reason=1 fault_code=none relink_error=none slices=600 retired=3000000 idle_poll_steps=0 budget=3000000 vblanks=60 callbacks=0 irqs=0 bios=0 syscall=0 mmio_r=0 mmio_w=10 cop2=14 dma=0 mdec=0 cdda_sectors=0 cd_pcm_nonzero_frames=0 gpu_cmd=5 gpu_prim=2 wobble_fix_polygons_applied=0 wobble_fix_fallback_polygons=0 wobble_fix_applied_ratio=0

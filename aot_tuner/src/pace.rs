@@ -46,7 +46,7 @@ pub enum Role {
 }
 
 /// What another owner of CPU power costs the wait budget.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Guard {
     #[default]
@@ -80,7 +80,7 @@ impl Guard {
         *self == Self::Clear
     }
 
-    fn pacing(self, mode: Profile, owner: LimiterOwner) -> Pacing {
+    pub(crate) fn pacing(self, mode: Profile, owner: LimiterOwner) -> Pacing {
         let mode = match (self, mode) {
             (Self::Downgrade, Profile::Performance) => Profile::Balanced,
             _ => mode,
@@ -101,7 +101,10 @@ pub enum WaitMethod {
     PresentWait2,
     PresentWait,
     PresentFence,
-    AcquireFence,
+    /// The GPU finished drawing, which says nothing about presentation.
+    /// Presenters up to Commit 6A write this as `acquire_fence`.
+    #[serde(alias = "acquire_fence")]
+    RenderFence,
 }
 
 /// Handed over by a presenter that has already shown frames on this surface.

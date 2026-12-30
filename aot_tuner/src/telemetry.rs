@@ -5,6 +5,10 @@
 //! device. None of that passes through Vulkan, so no sample here claims to. A
 //! Vulkan presenter can send the same `Present` samples later.
 
+use crate::pace::Guard;
+use crate::planner::Profile;
+use crate::power::LimiterOwner;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -118,15 +122,41 @@ pub struct FrameStats {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SliceStats {
     pub count: u64,
+    /// Slices whose own work exceeded a frame. Time blocked on a full audio
+    /// queue is not work.
     pub overruns: u64,
     pub worst_ns: u64,
+    pub p99_ns: Option<u64>,
+    /// Total time blocked on the audio queue, when the source reports it.
+    pub audio_wait_ns: Option<u64>,
+}
+
+/// The wait budget the PS1 player ran with, and the spinning it did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PacingStats {
+    pub limiter_owner: LimiterOwner,
+    /// `None` is the player's standalone budget.
+    pub power_mode: Option<Profile>,
+    pub guard: Guard,
+    pub spin_budget_us: u32,
+    pub max_sleep_us: Option<u32>,
+    pub guest_spin_ns: u64,
+    pub present_spin_ns: u64,
+    pub guest_spin_per_frame_ns: Option<u64>,
+    pub present_spin_per_frame_ns: Option<u64>,
+    /// Either thread spun longer per frame, on average, than the budget allows.
+    pub overspent: Option<bool>,
+    /// Whether the budget is the one this tuner sets for that mode and guard.
+    /// False means the two copies of the table have drifted apart.
+    pub matches_policy: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct SpikeReport {
     pub schema: u16,
     pub source: Source,
-    /// False for an uncapped run, whose frame times are not judged.
+    /// False for an uncapped run. Its frame times are not judged, nor are its
+    /// slices, which need not hold a frame of console time.
     pub paced: bool,
     pub frame_budget_ns: Option<u64>,
     /// Threads that supplied measurements.
@@ -135,6 +165,7 @@ pub struct SpikeReport {
     pub missed_presents: Option<u64>,
     pub repeated_frames: Option<u64>,
     pub slices: Option<SliceStats>,
+    pub pacing: Option<PacingStats>,
     pub guest_realtime_permille: Option<u64>,
     pub audio: Option<AudioStats>,
     pub spikes: BTreeSet<Spike>,
@@ -154,6 +185,7 @@ impl SpikeReport {
             missed_presents: None,
             repeated_frames: None,
             slices: None,
+            pacing: None,
             guest_realtime_permille: None,
             audio: None,
             spikes: BTreeSet::new(),
@@ -186,7 +218,7 @@ impl SpikeReport {
                 )
             }
             Spike::SliceOverrun => {
-                let slices = self.slices.as_ref()?;
+                let slices = self.slices.as_ref().filter(|_| self.paced)?;
                 Some(slices.overruns > 0 && slices.overruns.saturating_mul(100) >= slices.count)
             }
             Spike::AudioUnderrun => {
@@ -269,6 +301,8 @@ impl Recorder {
                     count: 0,
                     overruns: 0,
                     worst_ns: 0,
+                    p99_ns: None,
+                    audio_wait_ns: None,
                 });
                 slices.count += 1;
                 slices.overruns += u64::from(busy_ns > self.cadence.period_ns());
@@ -321,8 +355,8 @@ impl Recorder {
 }
 
 /// Reads the summary the PS1 player prints when it exits. `--verify-telemetry`
-/// adds the line with the frame budget and the variance. The player reports no
-/// slice timing, so slices stay unmeasured. `None` means no telemetry line.
+/// adds the line with the frame budget and the variance. Players older than the
+/// slice and pacing lines leave those unmeasured. `None` means no telemetry line.
 pub fn ps1_player_log(log: &str) -> Option<SpikeReport> {
     let fields = |tag: &str| {
         log.lines()
@@ -338,7 +372,12 @@ pub fn ps1_player_log(log: &str) -> Option<SpikeReport> {
     let verify = fields("[NIKA-PS1-VERIFY]");
     let present = fields("[NIKA-PS1-PRESENT]");
     let sound = fields("[NIKA-PS1-AUDIO]");
-    if verify.is_empty() && present.is_empty() && sound.is_empty() {
+    let slice = fields("[NIKA-PS1-SLICE]");
+    let waits = fields("[NIKA-PS1-PACING]");
+    if [&verify, &present, &sound, &slice, &waits]
+        .iter()
+        .all(|line| line.is_empty())
+    {
         return None;
     }
     // `unavailable` and non-finite values both read as missing.
@@ -358,8 +397,9 @@ pub fn ps1_player_log(log: &str) -> Option<SpikeReport> {
             "50Hz" => Some(Cadence::PAL),
             _ => None,
         });
-    let budget =
-        scaled(&verify, "regional_budget_ms", MS).or_else(|| banner.map(Cadence::period_ns));
+    let budget = scaled(&verify, "regional_budget_ms", MS)
+        .or_else(|| banner.map(Cadence::period_ns))
+        .or_else(|| scaled(&slice, "budget_ms", MS));
     let paced = verify
         .get("mode")
         .map_or(!present.is_empty(), |mode| *mode != "unpaced");
@@ -385,6 +425,25 @@ pub fn ps1_player_log(log: &str) -> Option<SpikeReport> {
                     .or_else(|| scaled(&present, "jitter_max_ms", MS)),
             })
         });
+    report.slices = (slice.get("unit") == Some(&"guest_frame"))
+        .then(|| {
+            let total = count(&slice, "count").filter(|count| *count > 0)?;
+            Some(SliceStats {
+                count: total,
+                overruns: count(&slice, "overruns").filter(|overruns| *overruns <= total)?,
+                worst_ns: scaled(&slice, "max_ms", MS)?,
+                p99_ns: scaled(&slice, "p99_ms", MS),
+                audio_wait_ns: scaled(&slice, "audio_wait_ms", MS),
+            })
+        })
+        .flatten();
+    report.pacing = pacing_stats(
+        &waits,
+        report.slices.as_ref().map(|slices| slices.count),
+        // The first present opens an interval instead of closing one.
+        report.frames.as_ref().map(|frames| frames.intervals + 1),
+        |key| scaled(&waits, key, MS),
+    );
     report.missed_presents = count(&present, "missed");
     report.repeated_frames = count(&present, "repeated");
     report.guest_realtime_permille = scaled(&present, "guest_realtime_ratio", 1e3);
@@ -403,4 +462,68 @@ pub fn ps1_player_log(log: &str) -> Option<SpikeReport> {
             .and_then(|_| audio(&sound, "underruns"))
     });
     Some(report.finish())
+}
+
+/// A line with an unknown name or a missing number is no evidence, so it is
+/// dropped whole.
+fn pacing_stats(
+    line: &BTreeMap<&str, &str>,
+    guest_frames: Option<u64>,
+    present_frames: Option<u64>,
+    spun: impl Fn(&str) -> Option<u64>,
+) -> Option<PacingStats> {
+    fn named<T: DeserializeOwned>(name: &str) -> Option<T> {
+        serde_json::from_value(name.into()).ok()
+    }
+    let power_mode = match *line.get("power_mode")? {
+        "default" => None,
+        name => Some(named(name)?),
+    };
+    let guard: Guard = named(line.get("guard")?)?;
+    let spin_budget_us = line.get("spin_us")?.parse().ok()?;
+    let max_sleep_us = match *line.get("max_sleep_us")? {
+        "none" => None,
+        bound => Some(bound.parse().ok()?),
+    };
+    let (guest_spin_ns, present_spin_ns) = (spun("guest_spin_ms")?, spun("present_spin_ms")?);
+    let per_frame = |total: u64, frames: Option<u64>| frames.map(|frames| total / frames);
+    let guest_spin_per_frame_ns = per_frame(guest_spin_ns, guest_frames);
+    let present_spin_per_frame_ns = per_frame(present_spin_ns, present_frames);
+    let limit = u64::from(spin_budget_us) * 1_000;
+    let overspent = [
+        (guest_spin_ns, guest_spin_per_frame_ns),
+        (present_spin_ns, present_spin_per_frame_ns),
+    ]
+    .into_iter()
+    .map(|(total, average)| {
+        // With no budget, any spinning is too much.
+        if limit == 0 {
+            Some(total > 0)
+        } else {
+            average.map(|average| average > limit)
+        }
+    })
+    .reduce(|left, right| match (left, right) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    })
+    .flatten();
+    Some(PacingStats {
+        limiter_owner: named(line.get("limiter_owner")?)?,
+        power_mode,
+        guard,
+        spin_budget_us,
+        max_sleep_us,
+        guest_spin_ns,
+        present_spin_ns,
+        guest_spin_per_frame_ns,
+        present_spin_per_frame_ns,
+        overspent,
+        matches_policy: power_mode.map(|mode| {
+            // The player waits as the limiter owner does.
+            let policy = guard.pacing(mode, LimiterOwner::NikaPace);
+            (policy.spin_us, policy.max_sleep_us) == (spin_budget_us, max_sleep_us)
+        }),
+    })
 }

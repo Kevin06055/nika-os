@@ -6,7 +6,7 @@
 
 use crate::planner::Profile;
 use crate::scx::ScxMode;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -83,7 +83,9 @@ pub fn policy(profile: Profile) -> Policy {
 
 /// The single component allowed to limit the frame rate. Variants are ordered by
 /// precedence: a later one displaces an earlier one.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[derive(
+    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LimiterOwner {
     #[default]
