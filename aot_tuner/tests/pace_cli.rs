@@ -110,6 +110,28 @@ fn the_vulkan_record_takes_its_upload_path_from_a_supplied_report() {
 }
 
 #[test]
+fn a_passed_on_guard_reaches_the_contract_and_an_unknown_one_yields() {
+    let launcher = Launcher::new(Profile::Performance);
+    let pacing = |guard: &[&str]| {
+        let mut args = vec!["--present-path", "vulkan-host", "--limiter", "nika-pace"];
+        args.extend(guard);
+        let record = launcher.record(&args);
+        let contract = &record["nika_pace"];
+        (
+            contract["guard"].as_str().unwrap().to_owned(),
+            contract["pacing"]["spin_us"].as_u64().unwrap(),
+        )
+    };
+    assert_eq!(pacing(&[]), ("clear".into(), 700));
+    assert_eq!(
+        pacing(&["--pacing-guard", "downgrade"]),
+        ("downgrade".into(), 250)
+    );
+    assert_eq!(pacing(&["--pacing-guard", "surprise"]), ("yield".into(), 0));
+    assert!(!launcher.run(&["--pacing-guard", "clear"]).status.success());
+}
+
+#[test]
 fn a_report_without_a_path_and_unknown_paths_are_refused() {
     let launcher = Launcher::new(Profile::Balanced);
     for extra in [

@@ -62,6 +62,19 @@ The frame limits come from the player's own verification check. What cannot be j
 
 The player's `[NIKA-PS1-SLICE]` line counts guest work only. Time blocked on a full audio queue is reported beside it as `audio_wait_ns` and never makes an overrun. Its `[NIKA-PS1-PACING]` line fills `pacing`: the budget, the spinning done, and `overspent` when the average frame spun longer than the budget. `matches_policy` is false when the player's budget differs from this tuner's for the same mode and guard, since each keeps its own copy of the table.
 
+### Comparing modes across games
+
+`aot_tuner pace-compare <log|directory>...` scores a set of player logs. Record each title in all three modes with `--verify-telemetry` and the same `--frames`, and interleave the modes so that heat or background load cannot favour one.
+
+- **Checks:** a budget that is not the policy's, overspent spin, any audio error or any unmeasured field sets a run's score to 0, fails the set and fails the command.
+- **Cadence score:** median, 99th percentile and swing of the frame time, repeated frames and missed presents.
+- **Headroom score:** overruns, worst slice, real-time share and time blocked on audio.
+- **System score:** the weakest title's, so an easy game cannot hide a heavy one. A run that draws almost nothing is marked `blank` and does not count.
+
+Runs are compared only when title, region, frames and instruction count match. Modes are compared with balanced, the default, and a guard with its own mode. A difference is `suspected_…` when every one of 3 runs a side agrees, and confirmed at 5. `limited` means pacing is sound but a guest needs more time than a frame has. Zero audio underruns can still hide a slow guest, because the player stretches audio; `stretched_audio_periods` shows how much.
+
+`launch-profile --present-path <path> --pacing-guard <name>` applies a guard to the contract. An unknown name counts as `yield`.
+
 A presenter hands over its surface as JSON. The fallback that only knows the GPU finished drawing is `render_fence`. The older name `acquire_fence`, which Commit 6A still writes, is read as the same method.
 
 `pace::suppress` answers a spike with one step that only lowers the budget. An overrun or underrun halves the spin. A late frame whose work fit halves the sleep bound, down to 1 ms. Without slice or audio data it changes nothing.

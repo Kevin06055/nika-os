@@ -4,6 +4,7 @@ pub mod batch;
 pub mod boot;
 pub mod calibration;
 pub mod capability;
+pub mod compare;
 pub mod fastplan;
 pub mod fingerprint;
 pub mod graph;

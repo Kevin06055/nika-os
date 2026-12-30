@@ -76,6 +76,17 @@ impl Guard {
             .unwrap_or_default()
     }
 
+    /// A guard passed on by a launcher. Absent means no contention was reported.
+    /// An unreadable one still reports it, so it gets the strictest answer, which
+    /// only ever stops spinning.
+    pub fn reported(name: Option<&str>) -> Self {
+        match name.map(|name| name.trim().to_ascii_lowercase()).as_deref() {
+            None | Some("clear") => Self::Clear,
+            Some("downgrade") => Self::Downgrade,
+            Some(_) => Self::Yield,
+        }
+    }
+
     pub fn is_clear(&self) -> bool {
         *self == Self::Clear
     }

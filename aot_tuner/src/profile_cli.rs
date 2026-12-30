@@ -74,6 +74,7 @@ impl Options {
                 ) => "plan",
                 ("launch-profile", Some("--limiter")) => "limiter",
                 ("launch-profile", Some("--present-path")) => "present-path",
+                ("launch-profile", Some("--pacing-guard")) => "pacing-guard",
                 ("launch-profile", Some("--vulkan-report")) => "vulkan-report",
                 ("apply" | "switch-profile" | "approve-profile", Some("--approve-plan")) => {
                     "approval"
@@ -120,7 +121,9 @@ impl Options {
                     .ok_or("Unknown presentation path.")
             })
             .transpose()?;
-        if present_path.is_none() && values.contains_key("vulkan-report") {
+        if present_path.is_none()
+            && (values.contains_key("vulkan-report") || values.contains_key("pacing-guard"))
+        {
             return Err(USAGE.into());
         }
         Ok(Self {
@@ -178,7 +181,7 @@ impl Options {
     }
 
     /// Contention is not known here: the journal belongs to root. A launcher
-    /// takes `pacing_guard` from the switch reports it receives.
+    /// passes on `pacing_guard` from the switch reports it receives.
     fn contract(&self, mode: Profile) -> CliResult<Option<Contract>> {
         let Some(path) = self.present_path else {
             return Ok(None);
@@ -198,7 +201,11 @@ impl Options {
             path,
             mode,
             limiter: self.limiter,
-            guard: Guard::Clear,
+            guard: Guard::reported(
+                self.values
+                    .get("pacing-guard")
+                    .map(|name| name.to_str().unwrap_or_default()),
+            ),
             graphics: graphics.as_ref(),
             surface: None,
         })?))

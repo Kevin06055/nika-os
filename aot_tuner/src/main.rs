@@ -3,6 +3,7 @@
 mod profile_cli;
 
 use aot_tuner::capability::{Capability, Registry};
+use aot_tuner::compare::{compare, Verdict};
 use aot_tuner::fingerprint::{canonical_bytes, Evidence, Fingerprint};
 use aot_tuner::hw::{pci_gpus, Graphics, ReportFile, VulkanInfo, VulkanProbe};
 use aot_tuner::presentation::Presentation;
@@ -21,11 +22,12 @@ const USAGE: &str = "Usage:
   aot_tuner plan --profile NAME [--workload NAME] [--out-dir DIR] [--sysroot DIR]
   aot_tuner <apply|approve-profile> (--plan FILE | --profile NAME) --approve-plan HASH [--dry-run]
   aot_tuner <switch-profile|launch-profile> (--plan FILE | --profile NAME) [--workload NAME] [--out-dir DIR] [--sysroot DIR]
-  aot_tuner launch-profile ... [--limiter NAME] [--present-path NAME [--vulkan-report FILE]]
+  aot_tuner launch-profile ... [--limiter NAME] [--present-path NAME [--vulkan-report FILE] [--pacing-guard NAME]]
   aot_tuner serve [--workload NAME] [--out-dir DIR] [--sysroot DIR]
   aot_tuner <revert|recover> [--sysroot DIR] [--evidence FILE]
   aot_tuner provision-cgroup [--sysroot DIR]
   aot_tuner pace-report --ps1-log FILE
+  aot_tuner pace-compare <LOG|DIR>...
   Profiles: performance, balanced, battery
   Workloads: general, nika-interactive, nika-relinked
   Limiters: none, nika-pace, gamescope, driver-low-latency
@@ -63,6 +65,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if command == "pace-report" {
         return pace_report(args);
+    }
+    if command == "pace-compare" {
+        return pace_compare(args);
     }
     let dry_run = match command.to_str() {
         Some("discover") => false,
@@ -159,16 +164,63 @@ fn pace_report(
     if flag != "--ps1-log" {
         return Err(USAGE.into());
     }
-    let log = File::open(file)?;
+    let report = aot_tuner::telemetry::ps1_player_log(&read_log(Path::new(&file))?)
+        .ok_or("No PS1 player telemetry in this file.")?;
+    print_json(&report)
+}
+
+/// Scores logs, or the `.log` and `.txt` files of a directory. Output names files
+/// without their folders. A failed check also fails the command.
+fn pace_compare(
+    args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut files = Vec::new();
+    for path in args.map(PathBuf::from) {
+        if !path.is_dir() {
+            files.push(path);
+            continue;
+        }
+        for entry in std::fs::read_dir(path)? {
+            let path = entry?.path();
+            let log = path
+                .extension()
+                .is_some_and(|extension| extension == "log" || extension == "txt");
+            if log && path.is_file() {
+                files.push(path);
+            }
+        }
+    }
+    if files.is_empty() {
+        return Err(USAGE.into());
+    }
+    let logs = files
+        .iter()
+        .map(|path| {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            Ok((name.into_owned(), read_log(path)?))
+        })
+        .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+    let summary = compare(&logs);
+    print_json(&summary)?;
+    if summary.verdict == Verdict::Fail {
+        return Err("A pacing check failed.".into());
+    }
+    Ok(())
+}
+
+fn read_log(path: &Path) -> Result<String, Box<dyn std::error::Error>> {
+    let log = File::open(path)?;
     if log.metadata()?.len() > MAX_LOG_BYTES {
         return Err("The player log is too large.".into());
     }
     let mut bytes = Vec::new();
     log.take(MAX_LOG_BYTES).read_to_end(&mut bytes)?;
-    let report = aot_tuner::telemetry::ps1_player_log(&String::from_utf8_lossy(&bytes))
-        .ok_or("No PS1 player telemetry in this file.")?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn print_json(value: &impl serde::Serialize) -> Result<(), Box<dyn std::error::Error>> {
     let mut stdout = io::stdout().lock();
-    serde_json::to_writer_pretty(&mut stdout, &report)?;
+    serde_json::to_writer_pretty(&mut stdout, value)?;
     stdout.write_all(b"\n")?;
     Ok(())
 }

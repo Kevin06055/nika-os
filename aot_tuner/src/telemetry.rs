@@ -354,21 +354,25 @@ impl Recorder {
     }
 }
 
+/// The `key=value` words of the last line that starts with `tag`. PowerShell may
+/// put a byte-order mark before the first line.
+pub(crate) fn tagged<'a>(log: &'a str, tag: &str) -> BTreeMap<&'a str, &'a str> {
+    log.lines()
+        .rev()
+        .find_map(|line| line.trim_start_matches('\u{feff}').trim().strip_prefix(tag))
+        .map(|line| {
+            line.split_whitespace()
+                .filter_map(|word| word.split_once('='))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Reads the summary the PS1 player prints when it exits. `--verify-telemetry`
 /// adds the line with the frame budget and the variance. Players older than the
 /// slice and pacing lines leave those unmeasured. `None` means no telemetry line.
 pub fn ps1_player_log(log: &str) -> Option<SpikeReport> {
-    let fields = |tag: &str| {
-        log.lines()
-            .rev()
-            .find_map(|line| line.trim().strip_prefix(tag))
-            .map(|line| {
-                line.split_whitespace()
-                    .filter_map(|word| word.split_once('='))
-                    .collect::<BTreeMap<_, _>>()
-            })
-            .unwrap_or_default()
-    };
+    let fields = |tag: &str| tagged(log, tag);
     let verify = fields("[NIKA-PS1-VERIFY]");
     let present = fields("[NIKA-PS1-PRESENT]");
     let sound = fields("[NIKA-PS1-AUDIO]");
