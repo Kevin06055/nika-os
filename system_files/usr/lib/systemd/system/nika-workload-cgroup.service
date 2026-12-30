@@ -1,0 +1,16 @@
+[Unit]
+Description=Provision the aot-tune-workload cgroup for the Nika tuner
+Documentation=https://github.com/Kevin06055/Nika
+# Skip cleanly on hosts without a unified (v2) hierarchy or without the tuner.
+ConditionPathExists=/sys/fs/cgroup/cgroup.controllers
+ConditionPathExists=/usr/libexec/nika/aot_tuner
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Ask systemd to keep the cpuset controller enabled while this unit is active.
+Delegate=cpuset
+ExecStart=/usr/libexec/nika/aot_tuner provision-cgroup
+
+[Install]
+WantedBy=multi-user.target

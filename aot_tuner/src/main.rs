@@ -19,10 +19,13 @@ const USAGE: &str = "Usage:
   aot_tuner plan --profile NAME [--workload NAME] [--out-dir DIR] [--sysroot DIR]
   aot_tuner <apply|approve-profile> (--plan FILE | --profile NAME) --approve-plan HASH [--dry-run]
   aot_tuner <switch-profile|launch-profile> (--plan FILE | --profile NAME) [--workload NAME] [--out-dir DIR] [--sysroot DIR]
+  aot_tuner launch-profile ... [--limiter NAME]
   aot_tuner serve [--workload NAME] [--out-dir DIR] [--sysroot DIR]
   aot_tuner <revert|recover> [--sysroot DIR] [--evidence FILE]
+  aot_tuner provision-cgroup [--sysroot DIR]
   Profiles: performance, balanced, battery
-  Workloads: general, nika-interactive, nika-relinked";
+  Workloads: general, nika-interactive, nika-relinked
+  Limiters: none, nika-pace, gamescope, driver-low-latency";
 const MAX_INPUT_BYTES: u64 = 256 * 1024;
 
 fn main() -> ExitCode {
@@ -47,7 +50,8 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(
         command @ ("compile" | "calibrate" | "plan" | "apply" | "approve-profile"
-        | "switch-profile" | "launch-profile" | "revert" | "recover" | "serve"),
+        | "switch-profile" | "launch-profile" | "revert" | "recover" | "serve"
+        | "provision-cgroup"),
     ) = command.to_str()
     {
         return profile_cli::run(command, args);

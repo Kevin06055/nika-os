@@ -4,6 +4,7 @@ use aot_tuner::fastplan::{self, PreparedSwitch, MAX_FASTPLAN_BYTES};
 use aot_tuner::fingerprint::{Fingerprint, FingerprintHashes, Hash};
 use aot_tuner::kernel::FsBackend;
 use aot_tuner::planner::Profile;
+use aot_tuner::power::LimiterOwner;
 use aot_tuner::profile::{Artifact, Snapshot, Workload};
 use aot_tuner::runtime::Runtime;
 use aot_tuner::transaction::Fault;
@@ -24,6 +25,7 @@ struct Options {
     values: BTreeMap<&'static str, OsString>,
     selected: Option<Profile>,
     workload: Workload,
+    limiter: LimiterOwner,
     calibrate: bool,
     fast: bool,
     dry: bool,
@@ -54,6 +56,7 @@ impl Options {
             }
             let key = match (command, text) {
                 (_, Some("--sysroot")) => "sysroot",
+                ("provision-cgroup", _) => return Err(USAGE.into()),
                 (_, Some("--evidence")) => "evidence",
                 ("revert" | "recover", _) => return Err(USAGE.into()),
                 (_, Some("--profile")) => "profile",
@@ -66,6 +69,7 @@ impl Options {
                     "apply" | "switch-profile" | "approve-profile" | "launch-profile",
                     Some("--plan"),
                 ) => "plan",
+                ("launch-profile", Some("--limiter")) => "limiter",
                 ("apply" | "switch-profile" | "approve-profile", Some("--approve-plan")) => {
                     "approval"
                 }
@@ -94,10 +98,20 @@ impl Options {
             })
             .transpose()?
             .unwrap_or_default();
+        let limiter = values
+            .get("limiter")
+            .map(|name| {
+                name.to_str()
+                    .and_then(LimiterOwner::from_name)
+                    .ok_or("Unknown limiter.")
+            })
+            .transpose()?
+            .unwrap_or_default();
         Ok(Self {
             values,
             selected,
             workload,
+            limiter,
             calibrate,
             fast,
             dry,
@@ -159,6 +173,10 @@ pub(crate) fn run(command: &str, args: impl Iterator<Item = OsString>) -> CliRes
             return Err("Use --sysroot DIR to supply a fixture on this platform.".into());
         }
     };
+    // Runs before a profile store exists, so it needs no fingerprint or journal.
+    if command == "provision-cgroup" {
+        return write_json(&json!({"status": backend.provision_workload_cgroup()}));
+    }
     if backend.is_live() && options.path("calibration-fixture").is_some() {
         return Err("Calibration fixtures require --sysroot.".into());
     }
@@ -203,7 +221,7 @@ pub(crate) fn run(command: &str, args: impl Iterator<Item = OsString>) -> CliRes
             options.check_scope(artifact)?;
             Runtime::check_source(&backend, artifact)?;
             if command == "launch-profile" {
-                return write_json(&artifact.launcher_profile());
+                return write_json(&artifact.launcher_profile(options.limiter));
             }
             let approval = options
                 .values

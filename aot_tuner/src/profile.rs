@@ -2,6 +2,7 @@ use crate::calibration::{Calibration, Source, Thresholds};
 use crate::fingerprint::{FingerprintHashes, Hash};
 use crate::kernel::{format_cpus, Backend, Disk, Driver, FsBackend, Reading, Skip, Target, Value};
 use crate::planner::Profile;
+use crate::power::{self, LimiterOwner, Pacing, Scheduler};
 use crate::topology::{CoreType, Topology};
 use serde::{Deserialize, Serialize};
 use std::cmp::Reverse;
@@ -151,9 +152,10 @@ impl Artifact {
             .map_or(Workload::General, |synthesis| synthesis.workload)
     }
 
-    pub fn launcher_profile(&self) -> LauncherProfile<'_> {
+    pub fn launcher_profile(&self, limiter: LimiterOwner) -> LauncherProfile<'_> {
+        let policy = power::policy(self.plan.profile);
         LauncherProfile {
-            schema: 1,
+            schema: 2,
             plan_hash: &self.plan_hash,
             h_hw: &self.plan.h_hw,
             profile: self.plan.profile,
@@ -174,6 +176,15 @@ impl Artifact {
                 .iter()
                 .find(|step| step.target == Target::Thp)
                 .map(|step| step.value.primary.as_str()),
+            pacing: power::pacing(self.plan.profile, limiter),
+            hugepages: Hugepages {
+                advise: policy.advise_hugepages,
+                compaction_proactiveness: policy.compaction_proactiveness,
+            },
+            scheduler: SchedulerChoice {
+                name: policy.scheduler,
+                mode: policy.scx_mode as u32,
+            },
         }
     }
 }
@@ -191,6 +202,21 @@ pub struct LauncherProfile<'a> {
     pub prefer_local_numa: bool,
     pub irq_policy: &'static str,
     pub transparent_hugepages: Option<&'a str>,
+    pub pacing: Pacing,
+    pub hugepages: Hugepages,
+    pub scheduler: SchedulerChoice,
+}
+
+#[derive(Debug, Serialize)]
+pub struct Hugepages {
+    pub advise: bool,
+    pub compaction_proactiveness: u8,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SchedulerChoice {
+    pub name: Scheduler,
+    pub mode: u32,
 }
 
 pub fn compile(
@@ -437,22 +463,10 @@ fn choose(
             .to_owned()
         }
         Target::WorkloadCpus => affinity.selected.clone()?,
-        Target::Thp
-            if profile == Profile::Performance
-                && (policy.workload == Workload::NikaInteractive
-                    || thresholds.is_some_and(|value| value.low_bandwidth)) =>
-        {
-            "madvise".into()
+        Target::Thp => power::policy(profile).thp.to_owned(),
+        Target::CompactionProactiveness => {
+            power::policy(profile).compaction_proactiveness.to_string()
         }
-        Target::Thp
-            if profile == Profile::Balanced
-                && policy.workload == Workload::NikaRelinked
-                && thresholds
-                    .is_some_and(|value| !value.low_bandwidth && !value.prefer_local_numa) =>
-        {
-            first_supported(&["always", "madvise"], &reading.choices)?
-        }
-        Target::Thp => pick(["always", "madvise", "never"]),
         Target::Swappiness => pick(["20", "60", "80"]),
         Target::DirtyRatios => {
             if thresholds.is_some_and(|value| value.low_bandwidth) {

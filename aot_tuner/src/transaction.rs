@@ -17,7 +17,10 @@ pub struct Consent {
 
 impl Consent {
     pub fn approve(reviewed_hash: Hash, plan: &Plan, max_tier: Tier) -> Result<Self, Error> {
-        if reviewed_hash != plan.hash()? || plan.ready().any(|node| node.action.tier() > max_tier) {
+        if !max_tier.runtime_allowed()
+            || reviewed_hash != plan.hash()?
+            || plan.ready().any(|node| node.action.tier() > max_tier)
+        {
             return Err(Error::ConsentMismatch);
         }
         Ok(Self {
@@ -43,6 +46,8 @@ pub enum State {
     RollbackVerify,
     RolledBack,
     RecoveryRequired,
+    /// Finished, but one or more controls were left to an external owner.
+    Contested,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

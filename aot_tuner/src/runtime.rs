@@ -5,7 +5,7 @@ use crate::planner::Profile;
 use crate::profile::{Artifact, CompileSkip, Step};
 use crate::transaction::{CrashPoint, Fault, State};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -58,6 +58,26 @@ pub struct Diagnostic {
     pub reason: Skip,
 }
 
+/// Why a control was left to someone else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Cause {
+    /// A power daemon is running. Ownership is kept and writes resume when it exits.
+    Daemon(String),
+    /// The value changed behind the tuner. Ownership is released until a
+    /// reviewed apply takes the control again.
+    Drift,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Contention {
+    pub target: Target,
+    pub cause: Cause,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed: Option<Value>,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Report {
     pub state: State,
@@ -65,6 +85,8 @@ pub struct Report {
     pub skipped: Vec<Diagnostic>,
     pub compilation_skips: Vec<CompileSkip>,
     pub partial: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub contested: Vec<Contention>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timing: Option<SwitchTiming>,
     #[serde(skip)]
@@ -104,6 +126,7 @@ impl Report {
             skipped: Vec::new(),
             compilation_skips: Vec::new(),
             partial: false,
+            contested: Vec::new(),
             timing: None,
             preflight_us: 0,
         }
@@ -154,6 +177,10 @@ enum Event {
     Rollback,
     Approve { hardware: Hash, plan: Hash },
     RevokeApprovals,
+    Contested {
+        hardware: Hash,
+        entries: Vec<Contention>,
+    },
 }
 
 #[derive(Serialize, Deserialize)]
@@ -177,6 +204,7 @@ struct History {
     owned: Vec<Change>,
     pending: Option<Intent>,
     approved: BTreeSet<Hash>,
+    contested: BTreeMap<Target, Cause>,
 }
 
 impl History {
@@ -236,7 +264,11 @@ impl History {
                         }
                         self.owned.push(change);
                     }
+                    for target in changed {
+                        self.contested.remove(target);
+                    }
                     for entry in intent.enroll {
+                        self.contested.remove(&entry.target);
                         self.owned.push(Change {
                             target: entry.target,
                             before: entry.baseline.clone(),
@@ -253,6 +285,7 @@ impl History {
                             && !intent.release.contains(&change.target)
                     });
                     self.approved.clear();
+                    self.contested.clear();
                 }
             }
             Event::Complete(bitmap) => {
@@ -296,6 +329,24 @@ impl History {
                     return Err(Error::InvalidJournal);
                 }
                 self.approved.clear();
+                self.contested.clear();
+            }
+            Event::Contested {
+                hardware: recorded,
+                entries,
+            } => {
+                if *recorded != hardware {
+                    return Err(Error::FingerprintMismatch);
+                }
+                if self.pending.is_some() || entries.len() > 1024 {
+                    return Err(Error::InvalidJournal);
+                }
+                for entry in entries {
+                    if entry.cause == Cause::Drift {
+                        self.owned.retain(|owner| owner.target != entry.target);
+                    }
+                    self.contested.insert(entry.target, entry.cause.clone());
+                }
             }
         }
         Ok(())
@@ -672,7 +723,16 @@ impl Runtime {
                 .ok()
                 .map(|index| &self.history.owned[index]);
             if mode.fast() && owned.is_none() {
-                report.skip(target, Skip::Unowned);
+                if self.history.contested.get(&target) == Some(&Cause::Drift) {
+                    report.contested.push(Contention {
+                        target,
+                        cause: Cause::Drift,
+                        observed: None,
+                    });
+                    report.skip(target, Skip::Contested);
+                } else {
+                    report.skip(target, Skip::Unowned);
+                }
                 continue;
             }
             if mode.fast()
@@ -712,6 +772,7 @@ impl Runtime {
                 Ok(None) => {
                     if mode == ApplyMode::Enroll && owned.is_none() {
                         if let Err(reason) = backend.writable_change(target, value, value) {
+                            let reason = yield_to(backend, &mut report, target, reason);
                             report.skip(target, reason);
                             continue;
                         }
@@ -723,6 +784,7 @@ impl Runtime {
                     report.skip(target, Skip::AlreadySet);
                 }
                 Err(reason) => {
+                    let reason = yield_to(backend, &mut report, target, reason);
                     report.skip(target, reason);
                     continue;
                 }
@@ -743,7 +805,39 @@ impl Runtime {
             ApplyMode::Prepared(prerequisites) => Some(prerequisites),
             _ => None,
         };
-        self.execute(backend, intent, candidates, report, fault, early_checks)
+        let mut report =
+            self.execute(backend, intent, candidates, report, fault, early_checks)?;
+        self.record_contention(&mut report)?;
+        Ok(report)
+    }
+
+    /// Journal newly seen external owners once the batch is closed.
+    fn record_contention(&mut self, report: &mut Report) -> Result<(), Error> {
+        if report.contested.is_empty() {
+            return Ok(());
+        }
+        report.state = State::Contested;
+        let entries: Vec<_> = report
+            .contested
+            .iter()
+            .filter(|entry| {
+                self.history.contested.get(&entry.target) != Some(&entry.cause)
+                    || (entry.cause == Cause::Drift
+                        && self
+                            .history
+                            .owned
+                            .iter()
+                            .any(|owner| owner.target == entry.target))
+            })
+            .cloned()
+            .collect();
+        if entries.is_empty() {
+            return Ok(());
+        }
+        self.append(Event::Contested {
+            hardware: self.hashes.h_hw,
+            entries,
+        })
     }
 
     pub fn revert(&mut self, backend: &mut impl Backend, fault: Fault) -> Result<Report, Error> {
@@ -759,6 +853,7 @@ impl Runtime {
                     if reason == Skip::ForeignModified {
                         release.push(owner.target);
                     }
+                    let reason = yield_to(backend, &mut report, owner.target, reason);
                     report.skip(owner.target, reason);
                 }
             }
@@ -772,10 +867,15 @@ impl Runtime {
             approve_profile: false,
             profile: None,
         };
-        if candidates.is_empty() && intent.release.is_empty() && !self.history.approved.is_empty() {
+        if candidates.is_empty()
+            && intent.release.is_empty()
+            && !(self.history.approved.is_empty() && self.history.contested.is_empty())
+        {
             self.append(Event::RevokeApprovals)?;
         }
-        self.execute(backend, intent, candidates, report, fault, None)
+        let mut report = self.execute(backend, intent, candidates, report, fault, None)?;
+        self.record_contention(&mut report)?;
+        Ok(report)
     }
 
     pub fn recover(&mut self, backend: &mut impl Backend, fault: Fault) -> Result<Report, Error> {
@@ -787,12 +887,20 @@ impl Runtime {
         };
         let mut report = Report::new(State::RolledBack);
         for change in intent.changes.iter().rev() {
-            if restore(backend, change)? {
-                report.changed.push(change.target);
-                interrupt(fault, CrashPoint::DuringRecovery)?;
+            match restore(backend, change)? {
+                Restore::Written => {
+                    report.changed.push(change.target);
+                    interrupt(fault, CrashPoint::DuringRecovery)?;
+                }
+                Restore::Yielded(entry) => {
+                    report.skip(entry.target, Skip::Contested);
+                    report.contested.push(entry);
+                }
+                Restore::Unchanged => {}
             }
         }
         self.append(Event::Rollback)?;
+        self.record_contention(&mut report)?;
         Ok(report)
     }
 
@@ -845,10 +953,13 @@ impl Runtime {
                     Err(reason) => Err(reason),
                     Ok(reading) => match backend.set_observed(target, &change.after, &reading) {
                         Ok(()) if defer || backend.verify(target, &change.after) => Ok(()),
-                        result => {
-                            restore(backend, &change)?;
-                            Err(result.err().unwrap_or(Skip::WriteFailed))
-                        }
+                        result => match restore(backend, &change)? {
+                            Restore::Yielded(entry) => {
+                                report.contested.push(entry);
+                                Err(Skip::Contested)
+                            }
+                            _ => Err(result.err().unwrap_or(Skip::WriteFailed)),
+                        },
                     },
                 }
             };
@@ -869,6 +980,7 @@ impl Runtime {
                     )?;
                 }
                 Err(reason) => {
+                    let reason = yield_to(backend, &mut report, target, reason);
                     report.skip(target, reason);
                     skipped.insert(target);
                 }
@@ -882,10 +994,16 @@ impl Runtime {
                 self.recover(backend, Fault::None)?;
                 return Err(Error::PostcheckFailed(change.target));
             }
-            restore(backend, &change)?;
+            let reason = match restore(backend, &change)? {
+                Restore::Yielded(entry) => {
+                    report.contested.push(entry);
+                    Skip::Contested
+                }
+                _ => Skip::WriteFailed,
+            };
             bitmap[index / 32] &= !(1 << (index % 32));
             report.changed.retain(|&target| target != change.target);
-            report.skip(change.target, Skip::WriteFailed);
+            report.skip(change.target, reason);
         }
         if let Some(entry) = self.history.pending.as_ref().and_then(|intent| {
             intent
@@ -950,14 +1068,48 @@ fn prepare(
     }))
 }
 
-fn restore(backend: &mut impl Backend, change: &Change) -> Result<bool, Error> {
+/// Turn a skip into a contention record when another owner holds the control.
+fn yield_to(backend: &impl Backend, report: &mut Report, target: Target, reason: Skip) -> Skip {
+    let drift = reason == Skip::ForeignModified && target.power_managed();
+    if reason != Skip::Contested && !drift {
+        return reason;
+    }
+    if report.contested.iter().all(|entry| entry.target != target) {
+        report.contested.push(if drift {
+            Contention {
+                target,
+                cause: Cause::Drift,
+                observed: backend.observe(target).ok().map(|reading| reading.current),
+            }
+        } else {
+            daemon_contention(backend, target)
+        });
+    }
+    Skip::Contested
+}
+
+fn daemon_contention(backend: &impl Backend, target: Target) -> Contention {
+    Contention {
+        target,
+        cause: Cause::Daemon(backend.contender(target).unwrap_or_default()),
+        observed: None,
+    }
+}
+
+enum Restore {
+    Unchanged,
+    Written,
+    Yielded(Contention),
+}
+
+fn restore(backend: &mut impl Backend, change: &Change) -> Result<Restore, Error> {
     let recovery = Error::RecoveryRequired(change.target);
     let current = backend
         .observe(change.target)
         .map_err(|_| Error::RecoveryRequired(change.target))?
         .current;
     if current == change.before && backend.verify(change.target, &change.before) {
-        return Ok(false);
+        return Ok(Restore::Unchanged);
     }
     let coupled = matches!(
         change.target,
@@ -970,15 +1122,26 @@ fn restore(backend: &mut impl Backend, change: &Change) -> Result<bool, Error> {
                 && current.primary == change.after.primary
                 && current.secondary.as_deref() == Some("performance")));
     if current != change.after && !coupled && current != change.before {
-        return Err(recovery);
+        if !change.target.power_managed() {
+            return Err(recovery);
+        }
+        return Ok(Restore::Yielded(Contention {
+            target: change.target,
+            cause: Cause::Drift,
+            observed: Some(current),
+        }));
     }
-    backend
-        .set(change.target, &change.before)
-        .map_err(|_| Error::RecoveryRequired(change.target))?;
+    match backend.set(change.target, &change.before) {
+        Ok(()) => {}
+        Err(Skip::Contested) => {
+            return Ok(Restore::Yielded(daemon_contention(backend, change.target)))
+        }
+        Err(_) => return Err(recovery),
+    }
     if !backend.verify(change.target, &change.before) {
         return Err(recovery);
     }
-    Ok(true)
+    Ok(Restore::Written)
 }
 
 fn interrupt(fault: Fault, point: CrashPoint) -> Result<(), Error> {

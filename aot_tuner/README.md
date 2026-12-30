@@ -23,7 +23,23 @@ A fixture is a JSON object with the same typed fields as `calibration.json`’s 
 
 `compile` emits the selected profile or all three. The default workload stores profiles at `<store>/<h_hw>/<profile>.json`. Nika profiles are under `<store>/<h_hw>/<workload>/<profile>.json`, with `nika-interactive` and `nika-relinked` as supported workloads. `compile` and `calibrate` also publish adjacent `.fastplan` files with versioned MessagePack rows, resolved relative routes, and exact write bytes. `plan` and `apply --dry-run` print reviewable JSON. The approval hash covers the settings, dependencies, fingerprint, workload, and calibration reference. Older plans and WAL records remain readable. The CLI can prepare a fast plan from a legacy JSON artifact when its sidecar is absent. [MessagePack serde codec](https://docs.rs/rmp-serde/latest/rmp_serde/)
 
-`launch-profile` returns a versioned JSON record keyed by the plan hash. Its CPU list, latency sensitivity, NUMA locality hint, THP choice, and IRQ policy are inputs for a launcher or daemon. The interactive profile can favor measured lower-latency LLC domains and a deadline I/O scheduler. The relinked profile adjusts EPP and THP using calibration thresholds. IRQ placement remains under the existing system policy. Kernel affinity writes target the pre-existing cgroup v2 `aot-tune-workload` and apply to processes already assigned to it. [Linux cgroup v2 cpusets](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+`launch-profile` returns a versioned JSON record (schema 2) keyed by the plan hash. Its CPU list, latency sensitivity, NUMA locality hint, THP choice, IRQ policy, frame pacing, hugepage advice, and scheduler choice are inputs for a launcher or daemon. The interactive profile can favor measured lower-latency LLC domains and a deadline I/O scheduler. The relinked profile adjusts EPP using calibration thresholds. IRQ placement remains under the existing system policy. Kernel affinity writes target the cgroup v2 `aot-tune-workload` and apply to processes already assigned to it. [Linux cgroup v2 cpusets](https://docs.kernel.org/admin-guide/cgroup-v2.html)
+
+## Power modes and pacing
+
+`src/power.rs` holds one baseline (balanced) and a delta per mode. Every mode sets THP to `madvise` and `vm.compaction_proactiveness` to `0`, and tells launchers to request hugepages with `MADV_HUGEPAGE`. Scheduler choices are `scx_lavd` gaming (performance), `scx_bpfland` auto (balanced), and `scx_lavd` powersave (battery); the tuner reports them and does not switch schedulers.
+
+Only one component may limit the frame rate. `launch-profile --limiter <none|nika-pace|gamescope|driver-low-latency>` records it, and `nika_pace` waits only when it is the owner. Battery never spins. Balanced and performance spin for the last 250 and 700 µs and cap each sleep at 4 and 2 ms. These windows are starting values that have not been measured on target hardware.
+
+`MesaCache` builds Mesa shader-cache environments that cannot combine a size cap, or the read-only Fossilize overlay, with single-file mode. Nothing sets these variables by default.
+
+## Workload cgroup
+
+`nika-workload-cgroup.service` runs `aot_tuner provision-cgroup` at boot. It enables the `cpuset` controller and creates `/sys/fs/cgroup/aot-tune-workload`. It applies no tuning and assigns no processes. A host without cgroup v2 or `cpuset` gets a status such as `unmounted` or `controller_unavailable`, exit code 0, and affinity stays skipped.
+
+## Contention with power daemons
+
+The tuner yields CPU policy, boost, ASPM, and GPU runtime power controls when `power-profiles-daemon`, `tuned`, `tuned-ppd`, `tlp`, or `auto-cpufreq` is running, and NVIDIA GPU controls when `nvidia-powerd` is running. It also yields any of these controls whose value changed behind it. Both cases are journalled as `contested` records and reported with state `contested`. A daemon record lifts when the daemon exits. A drifted control stays released until a reviewed `apply` or a `revert`. Older binaries cannot read a journal that contains these records or the compaction target.
 
 ## Apply, switch, and recovery
 
@@ -72,4 +88,6 @@ Windows changed-switch preflight fell from 12,541 µs to 670 µs at the median. 
 
 `aot_tuner serve` is a stdin/stdout session server for the launcher/compositor, not a boot daemon. The unit is installed but not enabled at boot; with systemd's `StandardInput=null` it would receive EOF immediately, return `Ok(())` without output, and exit `0`. Launchers should spawn their own `serve` process with piped stdin/stdout once profiles are compiled and approved.
 
-Tier 3 changes (kernel builds, kernel arguments, or image variant changes) stay recommendation-only on immutable `bootc`; the tuner never performs runtime kernel builds. The `org.scx.Loader` D-Bus (`zbus 6`) contract is kept as a standalone reference in `nika-aotd/crates/nika-aotd/src/scx_dbus.rs`; wiring a `live-dbus` Cargo feature into this workspace is deferred so default and offline builds do not depend on `zbus`.
+Tier 3 changes (kernel builds, kernel arguments, or image variant changes) stay recommendation-only on immutable `bootc`; the tuner never performs runtime kernel builds, and `Consent::approve` refuses that tier. `src/scx.rs` keeps the `org.scx.Loader` names and mode numbers behind a mock; no live D-Bus client is wired in, so default and offline builds do not depend on `zbus`.
+
+`aot_tuner` is the only plan, state, and tier owner. The former `nika-aotd` workspace was retired; its graph, set-cover, tactic-search, roofline, and scheduler-mode modules now live in `src/` with their tests in `tests/`.

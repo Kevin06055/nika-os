@@ -17,6 +17,22 @@ pub enum Tier {
     Tier3,
 }
 
+impl Tier {
+    /// Only Tier0 changes can be undone at runtime.
+    pub fn runtime_reversible(self) -> bool {
+        self == Self::Tier0
+    }
+
+    /// Tier3 crosses the immutable bootc boundary and stays a recommendation.
+    pub fn runtime_allowed(self) -> bool {
+        self != Self::Tier3
+    }
+
+    pub fn requires_scoped_consent(self) -> bool {
+        self == Self::Tier2
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Profile {

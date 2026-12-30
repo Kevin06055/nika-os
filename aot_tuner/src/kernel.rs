@@ -8,7 +8,9 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
+mod cgroup;
 mod pooled;
+pub use cgroup::Provision;
 pub(crate) use pooled::Route;
 
 #[derive(Default)]
@@ -152,6 +154,8 @@ pub enum Target {
         vendor: u16,
         device: u16,
     },
+    // Appended last: artifacts require their steps in this order.
+    CompactionProactiveness,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -259,6 +263,19 @@ pub(crate) fn format_cpus(cpus: &std::collections::BTreeSet<u16>) -> String {
 }
 
 impl Target {
+    /// Controls that power daemons manage. An outside change to one of these
+    /// means another owner, so the tuner yields it.
+    pub fn power_managed(self) -> bool {
+        matches!(
+            self,
+            Self::CpuPolicy { .. }
+                | Self::Boost
+                | Self::IntelNoTurbo
+                | Self::Aspm
+                | Self::GpuRuntimePm { .. }
+        )
+    }
+
     pub fn valid(self, value: &Value) -> bool {
         let primary = value.primary.as_str();
         if primary.len() > 4096 {
@@ -286,6 +303,7 @@ impl Target {
                 .parse::<u8>()
                 .is_ok_and(|value| value <= 200 && value.to_string() == primary),
             Self::DirtyRatios => percent(primary).zip(secondary.and_then(percent)).is_some(),
+            Self::CompactionProactiveness => percent(primary).is_some(),
             Self::WorkloadCpus => cpu_list(primary).is_ok_and(|cpus| format_cpus(&cpus) == primary),
         }
     }
@@ -302,6 +320,10 @@ pub trait Backend {
     }
     fn live_controls(&self) -> bool {
         false
+    }
+    /// Name of a running daemon that owns this control, if any.
+    fn contender(&self, _target: Target) -> Option<String> {
+        None
     }
     fn writable_change(&self, target: Target, before: &Value, after: &Value) -> Result<(), Skip> {
         self.writable(target, after)?;
@@ -322,7 +344,7 @@ pub trait Backend {
 pub struct FsBackend {
     root: PathBuf,
     live: bool,
-    contested_power: OnceLock<bool>,
+    daemons: OnceLock<Vec<String>>,
     pool: Option<RefCell<pooled::Pool>>,
     #[cfg(target_os = "linux")]
     mounts: Mounts,
@@ -331,6 +353,20 @@ pub struct FsBackend {
 const CPU: &str = "sys/devices/system/cpu/cpufreq";
 const CGROUP: &str = "sys/fs/cgroup";
 const WORKLOAD: &str = "sys/fs/cgroup/aot-tune-workload";
+/// Process names as `/proc/<pid>/comm` reports them (truncated to 15 bytes).
+/// The list is unverified against a live Bazzite session; a daemon it misses is
+/// still caught by the drift readback.
+const POWER_DAEMONS: &[&str] = &[
+    "power-profiles-",
+    "power-profiles-daemon",
+    "tuned",
+    "tuned-ppd",
+    "tlp",
+    "auto-cpufreq",
+    "nvidia-powerd",
+];
+const NVIDIA_VENDOR: u16 = 0x10de;
+const COMPACTION: &str = "proc/sys/vm/compaction_proactiveness";
 
 impl FsBackend {
     pub fn fixture(root: &Path) -> io::Result<Self> {
@@ -344,7 +380,7 @@ impl FsBackend {
         Ok(Self {
             root,
             live: false,
-            contested_power: OnceLock::new(),
+            daemons: OnceLock::new(),
             pool: None,
             #[cfg(target_os = "linux")]
             mounts: Mounts::default(),
@@ -356,40 +392,31 @@ impl FsBackend {
         Self {
             root: PathBuf::from("/"),
             live: true,
-            contested_power: OnceLock::new(),
+            daemons: OnceLock::new(),
             pool: None,
             mounts: Mounts::default(),
         }
     }
 
-    fn contested_power(&self) -> bool {
-        #[cfg(target_os = "linux")]
-        return *self.contested_power.get_or_init(|| {
-            self.live
-                && fs::read_dir("/proc").is_ok_and(|entries| {
-                    entries
-                        .flatten()
-                        .filter(|entry| {
-                            entry
-                                .file_name()
-                                .to_str()
-                                .is_some_and(|s| s.parse::<u32>().is_ok())
-                        })
-                        .filter_map(|entry| read_text(&entry.path().join("comm")).ok())
-                        .any(|name| {
-                            matches!(
-                                name.trim(),
-                                "power-profiles-"
-                                    | "power-profiles-daemon"
-                                    | "tuned"
-                                    | "tlp"
-                                    | "auto-cpufreq"
-                            )
-                        })
+    fn power_daemons(&self) -> &[String] {
+        self.daemons.get_or_init(|| {
+            fs::read_dir(self.root.join("proc"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .filter(|entry| {
+                    entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| name.parse::<u32>().is_ok())
                 })
-        });
-        #[cfg(not(target_os = "linux"))]
-        return *self.contested_power.get_or_init(|| false);
+                .filter_map(|entry| fs::read_to_string(entry.path().join("comm")).ok())
+                .filter_map(|comm| {
+                    let comm = comm.trim();
+                    POWER_DAEMONS.contains(&comm).then(|| comm.to_owned())
+                })
+                .collect()
+        })
     }
 
     pub fn root(&self) -> &Path {
@@ -401,7 +428,7 @@ impl FsBackend {
     }
 
     pub(crate) fn begin_fast(&mut self, catalog: Arc<FastCatalog>) {
-        self.contested_power.take();
+        self.daemons.take();
         self.pool
             .get_or_insert_with(Default::default)
             .get_mut()
@@ -427,6 +454,10 @@ impl FsBackend {
             Target::NumaBalancing,
             Target::Aspm,
         ];
+        // Absent on kernels built without memory compaction.
+        if self.read(COMPACTION).is_ok() {
+            targets.push(Target::CompactionProactiveness);
+        }
         let mut policies = self.names(CPU).into_iter().filter_map(|name| {
             let id: u16 = name.strip_prefix("policy")?.parse().ok()?;
             if format!("policy{id}") != name {
@@ -610,6 +641,7 @@ impl FsBackend {
             Target::WorkloadCpus => single(&format!("{WORKLOAD}/cpuset.cpus")),
             Target::Thp => single("sys/kernel/mm/transparent_hugepage/enabled"),
             Target::Swappiness => single("proc/sys/vm/swappiness"),
+            Target::CompactionProactiveness => single(COMPACTION),
             Target::DirtyRatios => {
                 for field in ["dirty_bytes", "dirty_background_bytes"] {
                     if self.read(&format!("proc/sys/vm/{field}"))? != "0" {
@@ -796,15 +828,7 @@ impl FsBackend {
     }
 
     fn validate_write(&self, target: Target, values: &[&Value]) -> Result<(), Skip> {
-        if matches!(
-            target,
-            Target::CpuPolicy { .. }
-                | Target::Boost
-                | Target::IntelNoTurbo
-                | Target::Aspm
-                | Target::GpuRuntimePm { .. }
-        ) && self.contested_power()
-        {
+        if self.contender(target).is_some() {
             return Err(Skip::Contested);
         }
         if target == Target::WorkloadCpus {
@@ -875,11 +899,6 @@ impl FsBackend {
             .zip(effective.and_then(|value| cpu_list(&value).ok()))
             .is_some_and(|(requested, effective)| requested == effective)
     }
-}
-
-#[cfg(target_os = "linux")]
-fn read_text(path: &Path) -> io::Result<String> {
-    pooled::text(&File::open(path)?, |text| text.trim().to_owned())
 }
 
 #[derive(Default)]
@@ -1032,6 +1051,22 @@ impl Backend for FsBackend {
 
     fn live_controls(&self) -> bool {
         self.live
+    }
+
+    fn contender(&self, target: Target) -> Option<String> {
+        if !target.power_managed() {
+            return None;
+        }
+        self.power_daemons()
+            .iter()
+            .find(|name| {
+                name.as_str() != "nvidia-powerd"
+                    || matches!(
+                        target,
+                        Target::GpuRuntimePm { vendor, .. } if vendor == NVIDIA_VENDOR
+                    )
+            })
+            .cloned()
     }
 
     fn set(&mut self, target: Target, value: &Value) -> Result<(), Skip> {

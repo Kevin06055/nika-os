@@ -25,6 +25,7 @@ const THP: &str = "sys/kernel/mm/transparent_hugepage/enabled";
 const GOVERNOR: &str = "sys/devices/system/cpu/cpufreq/policy0/scaling_governor";
 const EPP: &str = "sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference";
 const BOOST: &str = "sys/devices/system/cpu/cpufreq/boost";
+const COMPACTION: &str = "proc/sys/vm/compaction_proactiveness";
 
 fn fixture(root: &Path) -> FsBackend {
     files(
@@ -49,7 +50,8 @@ fn fixture(root: &Path) -> FsBackend {
             ),
             (EPP, "balance_power"),
             (BOOST, "1"),
-            (THP, "always [madvise] never"),
+            (THP, "[always] madvise never"),
+            (COMPACTION, "20"),
             (SWAPPINESS, "42"),
             ("proc/sys/vm/dirty_ratio", "15"),
             ("proc/sys/vm/dirty_background_ratio", "7"),
@@ -162,7 +164,11 @@ fn hybrid_smt_numa_snapshot_synthesizes_all_profiles_and_stable_hashes() {
         );
         assert_eq!(
             value(artifact, |target| target == Target::Thp).primary,
-            ["always", "madvise", "never"][index]
+            "madvise"
+        );
+        assert_eq!(
+            value(artifact, |target| target == Target::CompactionProactiveness).primary,
+            "0"
         );
         assert_eq!(
             value(artifact, |target| target == Target::NumaBalancing).primary,
@@ -249,8 +255,9 @@ fn cli_persists_applies_switches_and_reverts_in_dependency_order() {
     assert_eq!(fs::read_to_string(root.join(BOOST)).unwrap().trim(), "0");
     assert_eq!(
         fs::read_to_string(root.join(THP)).unwrap().trim(),
-        "always madvise [never]"
+        "always [madvise] never"
     );
+    assert_eq!(fs::read_to_string(root.join(COMPACTION)).unwrap().trim(), "0");
     let reverted = output(cli(root, &["revert"]));
     let changed = reverted["changed"].as_array().unwrap();
     let index = |predicate: fn(&Json) -> bool| changed.iter().position(predicate).unwrap();
@@ -270,8 +277,9 @@ fn cli_persists_applies_switches_and_reverts_in_dependency_order() {
     );
     assert_eq!(
         fs::read_to_string(root.join(THP)).unwrap().trim(),
-        "always [madvise] never"
+        "[always] madvise never"
     );
+    assert_eq!(fs::read_to_string(root.join(COMPACTION)).unwrap().trim(), "20");
     assert_eq!(
         output(cli(root, &["revert"]))["changed"],
         serde_json::json!([])
@@ -419,7 +427,7 @@ fn read_only_contended_and_mismatched_actions_skip_without_blocking_memory_or_io
             .trim(),
         "42"
     );
-    files(temp.path(), &[(THP, "[always] madvise never")]);
+    files(temp.path(), &[(THP, "always madvise [never]")]);
     let reverted = runtime.revert(&mut backend, Fault::None).unwrap();
     assert!(reverted
         .skipped
@@ -659,6 +667,46 @@ fn calibration_is_reused_across_kernel_fingerprints_and_refines_profiles() {
     assert_eq!(launcher["plan_hash"], upgraded.plan_hash);
     assert_eq!(launcher["irq_policy"], "preserve");
     assert_eq!(launcher["prefer_local_numa"], true);
+    assert_eq!(launcher["schema"], 2);
+    assert_eq!(launcher["pacing"]["limiter_owner"], "none");
+    assert_eq!(launcher["pacing"]["spin_us"], 0);
+    assert_eq!(launcher["hugepages"]["advise"], true);
+    assert_eq!(launcher["hugepages"]["compaction_proactiveness"], 0);
+    assert_eq!(launcher["scheduler"]["name"], "scx_bpfland");
+    assert_eq!(launcher["scheduler"]["mode"], 0);
+    let paced = output(cli(
+        root,
+        &[
+            "launch-profile",
+            "--profile",
+            "balanced",
+            "--workload",
+            "nika-interactive",
+            "--out-dir",
+            store,
+            "--limiter",
+            "nika-pace",
+        ],
+    ));
+    assert_eq!(paced["pacing"]["limiter_owner"], "nika_pace");
+    assert_eq!(paced["pacing"]["spin_us"], 250);
+    let refused = cli(
+        root,
+        &[
+            "launch-profile",
+            "--profile",
+            "balanced",
+            "--workload",
+            "nika-interactive",
+            "--out-dir",
+            store,
+            "--limiter",
+            "nika-pace",
+            "--limiter",
+            "gamescope",
+        ],
+    );
+    assert!(!refused.status.success(), "two limiter owners must be refused");
 }
 
 #[test]
@@ -830,7 +878,7 @@ fn unchanged_cpu_readback_does_not_authorize_boost_when_capabilities_disappear()
         .skipped
         .iter()
         .any(|entry| entry.target == Target::Boost && entry.reason == Skip::DependencySkipped));
-    assert!(report.changed.contains(&Target::Thp));
+    assert!(report.changed.contains(&Target::Swappiness));
     assert_eq!(
         fs::read_to_string(temp.path().join(BOOST)).unwrap().trim(),
         "1"
@@ -916,7 +964,7 @@ fn prepared_writes_respect_a_control_that_becomes_read_only() {
         .skipped
         .iter()
         .any(|entry| entry.target == Target::Swappiness && entry.reason == Skip::ReadOnly));
-    assert!(report.changed.contains(&Target::Thp));
+    assert!(report.changed.contains(&Target::DirtyRatios));
     assert_eq!(fs::read_to_string(path).unwrap().trim(), "20");
 }
 

@@ -25,3 +25,5 @@ fi
 # enabled at boot: its `aot_tuner serve` command is a launcher-driven stdio session.
 systemctl enable podman.socket
 systemctl enable scx_loader.service
+# Creates the aot-tune-workload cpuset group at boot; it applies no tuning.
+systemctl enable nika-workload-cgroup.service
