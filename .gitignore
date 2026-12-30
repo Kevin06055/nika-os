@@ -7,3 +7,9 @@ _build-*/**
 nika-aotd/target/
 aot_tune/target/
 aot_tune/.toolchain/
+
+thirdparty/
+
+# Driver-context raw references are local working copies; keep the .md files and snapshots tracked.
+docs/driver-context/refs/
+docs/driver-context/src/
