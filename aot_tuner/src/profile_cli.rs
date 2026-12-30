@@ -127,8 +127,8 @@ impl Options {
             .unwrap_or_else(|| Path::new(DEFAULT_STORE))
     }
 
-    fn destination(&self, profile: Profile, hashes: FingerprintHashes) -> PathBuf {
-        let base = self.store().join(hashes.h_hw.to_string());
+    fn destination(&self, profile: Profile, h_hw: Hash) -> PathBuf {
+        let base = self.store().join(h_hw.to_string());
         let folder = if self.workload == Workload::General {
             base
         } else {
@@ -137,10 +137,25 @@ impl Options {
         folder.join(format!("{}.json", name(profile)))
     }
 
+    /// A stored plan, falling back to one compiled under fingerprint schema 1.
+    fn stored(&self, profile: Profile, hashes: FingerprintHashes) -> PathBuf {
+        let present = |path: &Path| path.exists() || path.with_extension("fastplan").exists();
+        let current = self.destination(profile, hashes.h_hw);
+        if present(&current) {
+            return current;
+        }
+        let old = self.destination(profile, hashes.legacy.h_hw);
+        if present(&old) {
+            old
+        } else {
+            current
+        }
+    }
+
     fn artifact_path(&self, hashes: FingerprintHashes) -> CliResult<PathBuf> {
         match (self.path("plan"), self.selected) {
             (Some(path), None) if self.path("out-dir").is_none() => Ok(path.to_path_buf()),
-            (None, Some(profile)) => Ok(self.destination(profile, hashes)),
+            (None, Some(profile)) => Ok(self.stored(profile, hashes)),
             _ => Err(USAGE.into()),
         }
     }
@@ -306,7 +321,7 @@ fn serve(options: &Options, backend: &mut FsBackend, hashes: FingerprintHashes) 
     let plans: Vec<_> = PROFILES
         .iter()
         .map(|&profile| {
-            let plan = load_prepared(&options.destination(profile, hashes), backend, hashes)?;
+            let plan = load_prepared(&options.stored(profile, hashes), backend, hashes)?;
             if plan.artifact().plan.profile != profile
                 || plan.artifact().workload() != options.workload
             {
@@ -365,9 +380,12 @@ fn compile_command(
         || options.path("calibration-fixture").is_some();
     let snapshot = std::cell::OnceCell::new();
     let discovered = || snapshot.get_or_init(|| Snapshot::capture(backend));
-    let (calibration, reused) = if let Some(existing) =
-        calibration::load(options.store(), hashes.h_hw)?
+    let (calibration, reused) = if let Some((existing, rebound)) =
+        calibration::load_compatible(options.store(), hashes)?
     {
+        if rebound && !plan_only {
+            calibration::persist(&calibration::path(options.store(), hashes.h_hw), &existing)?;
+        }
         (Some(existing), true)
     } else if let Some(file) = options.path("calibration-fixture").filter(|_| plan_only) {
         (
@@ -403,7 +421,7 @@ fn compile_command(
     let mut artifacts = Vec::new();
     let mut previews = Vec::new();
     for &profile in profiles {
-        let path = options.destination(profile, hashes);
+        let path = options.destination(profile, hashes.h_hw);
         let cached = (reused && command == "calibrate" && !plan_only)
             .then(|| read_artifact(&path).ok())
             .flatten()

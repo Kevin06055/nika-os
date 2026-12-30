@@ -105,20 +105,55 @@ pub struct DriverVersion {
 pub struct Evidence {
     pub hardware: Hardware,
     pub software: Software,
+    /// Display controllers found on the PCI bus. Held apart from
+    /// `hardware.gpu` so schema-1 hashes stay reproducible.
+    pub pci_gpus: Vec<DeviceModel>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Fingerprint {
     schema: u32,
     hardware: Hardware,
+    pci_gpus: Vec<DeviceModel>,
     software: Software,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct FingerprintHashes {
+    /// Binds a plan to this hardware and software.
+    pub full: Hash,
+    /// Keys calibration and plan directories: CPU with microcode, memory to the
+    /// GiB, board, storage and GPU models.
+    pub h_hw: Hash,
+    /// Binds the journal. It leaves out what an upgrade or a GPU mode switch can
+    /// change, so neither strands recorded ownership.
+    pub platform: Hash,
+    pub legacy: LegacyHashes,
+}
+
+/// The schema-1 hashes of the same machine, still honoured for journals, plans
+/// and calibration written before schema 2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct LegacyHashes {
     pub full: Hash,
     pub h_hw: Hash,
 }
+
+impl FingerprintHashes {
+    /// Hardware hashes under which this machine may have written the journal.
+    pub fn journal_bindings(&self) -> [Hash; 3] {
+        [self.platform, self.h_hw, self.legacy.h_hw]
+    }
+
+    /// Both hashes must come from the same schema.
+    pub fn accepts_plan(&self, h_hw: Hash, full: Hash) -> bool {
+        (h_hw, full) == (self.h_hw, self.full)
+            || (h_hw, full) == (self.legacy.h_hw, self.legacy.full)
+    }
+}
+
+/// Bump when the meaning of a hash changes, and keep the old computation.
+pub const SCHEMA: u32 = 2;
 
 impl Fingerprint {
     pub fn new(mut evidence: Evidence) -> Self {
@@ -128,9 +163,11 @@ impl Fingerprint {
         evidence.hardware.gpu.sort_unstable();
         evidence.software.gpu_drivers.sort_unstable();
         evidence.software.storage_drivers.sort_unstable();
+        evidence.pci_gpus.sort_unstable();
         Self {
-            schema: 1,
+            schema: SCHEMA,
             hardware: evidence.hardware,
+            pci_gpus: evidence.pci_gpus,
             software: evidence.software,
         }
     }
@@ -144,9 +181,57 @@ impl Fingerprint {
     }
 
     pub fn hashes(&self) -> serde_json::Result<FingerprintHashes> {
+        let hardware = &self.hardware;
+        // Kernels reserve slightly different amounts of the installed memory.
+        let memory_gib = hardware.memory_mib.map(|mib| mib.div_ceil(1024));
+        let mut gpus: Vec<_> = hardware.gpu.iter().chain(&self.pci_gpus).collect();
+        gpus.sort_unstable();
+        let h_hw = Hash::of(&(
+            "h_hw",
+            SCHEMA,
+            &hardware.cpu,
+            &hardware.board,
+            hardware.bios_version,
+            memory_gib,
+            &hardware.memory_modules_mib,
+            &hardware.storage,
+            gpus,
+        ))?;
+        let mut processors: Vec<_> = hardware
+            .cpu
+            .iter()
+            .map(|cpu| (cpu.vendor, cpu.family, cpu.model, cpu.stepping))
+            .collect();
+        processors.sort_unstable();
+        processors.dedup();
         Ok(FingerprintHashes {
-            full: Hash::of(self)?,
-            h_hw: Hash::of(&(self.schema, &self.hardware))?,
+            full: Hash::of(&("full", SCHEMA, h_hw, &self.software))?,
+            h_hw,
+            platform: Hash::of(&(
+                "platform",
+                SCHEMA,
+                processors,
+                memory_gib,
+                &hardware.board,
+            ))?,
+            legacy: self.legacy_hashes()?,
+        })
+    }
+
+    fn legacy_hashes(&self) -> serde_json::Result<LegacyHashes> {
+        #[derive(Serialize)]
+        struct SchemaOne<'a> {
+            schema: u32,
+            hardware: &'a Hardware,
+            software: &'a Software,
+        }
+        Ok(LegacyHashes {
+            full: Hash::of(&SchemaOne {
+                schema: 1,
+                hardware: &self.hardware,
+                software: &self.software,
+            })?,
+            h_hw: Hash::of(&(1u32, &self.hardware))?,
         })
     }
 }

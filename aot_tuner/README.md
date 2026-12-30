@@ -41,6 +41,40 @@ Only one component may limit the frame rate. `launch-profile --limiter <none|nik
 
 The tuner yields CPU policy, boost, ASPM, and GPU runtime power controls when `power-profiles-daemon`, `tuned`, `tuned-ppd`, `tlp`, or `auto-cpufreq` is running, and NVIDIA GPU controls when `nvidia-powerd` is running. It also yields any of these controls whose value changed behind it. Both cases are journalled as `contested` records and reported with state `contested`. A daemon record lifts when the daemon exits. A drifted control stays released until a reviewed `apply` or a `revert`. Older binaries cannot read a journal that contains these records or the compaction target.
 
+## Hardware discovery and the fingerprint
+
+`aot_tuner discover` prints the fingerprint, its hashes and a `graphics` section. A live run reads PCI display controllers from sysfs and runs `/usr/bin/vulkaninfo`. A fixture passes `--sysfs <dir>` and, optionally, `--vulkan-report <saved vulkaninfo output>`.
+
+Fingerprint schema 2 binds three things:
+
+| Hash | Covers | Used for |
+| --- | --- | --- |
+| `h_hw` | CPU models and microcode, memory to the GiB, board, BIOS, storage, PCI GPU models | Calibration and plan directories |
+| `full_hash` | `h_hw` plus kernel and driver versions | Plan validity |
+| platform | CPU models without microcode, memory to the GiB, board | Journal records |
+
+Each Vulkan device gets a memory class: `uma_shared` (integrated or CPU), `discrete_rebar` (host-visible device-local memory covers at least 90% of video memory) or `discrete_split`. A report without memory data leaves a discrete device unclassified. The Vulkan section has its own `graphics_hash` and stays out of the hashes above, because it depends on the loader, the drivers and the user running the probe. Device and driver UUIDs are not read.
+
+A GPU mode switch that removes a device from the PCI bus changes `h_hw`, so each mode needs its own calibrated and approved plans. The journal is unaffected.
+
+## Reboots
+
+Journal records carry the kernel boot ID. The first operation after a reboot writes a `reboot` record: approvals are kept, controls owned before the reboot are owned again at their present values, and an unfinished transaction is dropped. Those controls are listed in `rebaselined`. A control that cannot be read at that moment is released. Within one boot an outside change is still contested, and a running power daemon keeps its controls after a reboot too. Records written before boot IDs existed are dated by comparing the journal's modification time with `btime` in `/proc/stat`, so a badly set clock can misdate them.
+
+## Upgrading from fingerprint schema 1
+
+No step is needed. Journal records, plans and approvals made under schema 1 are accepted while the machine's schema-1 hashes still match. `--profile` finds an old plan when no new one exists, and the next compile copies old calibration to the new `h_hw` directory, leaving the original in place. A kernel update rejects old plans, as it did before. If microcode or the reported memory size also changed, calibration is measured again. The journal still opens after the reboot.
+
+## Rolling back
+
+An older binary cannot read a journal written by this version and reports `InvalidJournal`. `bootc` keeps `/var` across deployments, so the journal survives `bootc rollback`. After rolling back and rebooting, set it aside:
+
+~~~text
+sudo mv /var/lib/aot-tune/runtime.wal /var/lib/aot-tune/runtime.wal.schema2
+~~~
+
+The reboot has already restored the kernel defaults, so no restore information is needed. Then `apply` the old reviewed plan again, because approvals live in the journal. Plans and calibration from before the upgrade are untouched; the older binary rejects plans compiled by this one. If you swap binaries without rebooting, run `revert` with this version before moving the journal.
+
 ## Apply, switch, and recovery
 
 Omit `--sysroot` for Linux host execution. Live apply, approval, revert, and recovery run as root and use `/var/lib/aot-tune/runtime.wal`. Fixtures use `.aot-tune/runtime.wal` inside the fixture root. Either use a stored profile selection or supply `--plan <file>`.
@@ -90,4 +124,4 @@ Windows changed-switch preflight fell from 12,541 µs to 670 µs at the median. 
 
 Tier 3 changes (kernel builds, kernel arguments, or image variant changes) stay recommendation-only on immutable `bootc`; the tuner never performs runtime kernel builds, and `Consent::approve` refuses that tier. `src/scx.rs` keeps the `org.scx.Loader` names and mode numbers behind a mock; no live D-Bus client is wired in, so default and offline builds do not depend on `zbus`.
 
-`aot_tuner` is the only plan, state, and tier owner. The former `nika-aotd` workspace was retired; its graph, set-cover, tactic-search, roofline, and scheduler-mode modules now live in `src/` with their tests in `tests/`.
+`aot_tuner` is the only plan, state, and tier owner. The former `nika-aotd` workspace was retired; its graph, set-cover, tactic-search, roofline, and scheduler-mode modules now live in `src/` with their tests in `tests/`. The roofline model is deferred: nothing measures peak FLOPs, so it has no default figures and builds nothing from calibration.

@@ -1,3 +1,4 @@
+use crate::boot::Boot;
 use crate::fastplan::PreparedSwitch;
 use crate::fingerprint::{FingerprintHashes, Hash};
 use crate::kernel::{Backend, FsBackend, Skip, Target, Value};
@@ -10,7 +11,7 @@ use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
-use std::time::Instant;
+use std::time::{Instant, UNIX_EPOCH};
 
 const MAX_JOURNAL_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -87,6 +88,9 @@ pub struct Report {
     pub partial: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub contested: Vec<Contention>,
+    /// Controls whose ownership was reset to this boot's values.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rebaselined: Vec<Target>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timing: Option<SwitchTiming>,
     #[serde(skip)]
@@ -127,6 +131,7 @@ impl Report {
             compilation_skips: Vec::new(),
             partial: false,
             contested: Vec::new(),
+            rebaselined: Vec::new(),
             timing: None,
             preflight_us: 0,
         }
@@ -181,6 +186,18 @@ enum Event {
         hardware: Hash,
         entries: Vec<Contention>,
     },
+    /// The kernel restarted: earlier values are gone, approvals are not.
+    Reboot {
+        hardware: Hash,
+        owned: Vec<Owned>,
+    },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Owned {
+    target: Target,
+    value: Value,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -188,6 +205,8 @@ enum Event {
 struct Payload {
     schema: u16,
     previous: Option<Hash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    boot: Option<String>,
     event: Event,
 }
 
@@ -208,10 +227,11 @@ struct History {
 }
 
 impl History {
-    fn replay(&mut self, event: &Event, hardware: Hash) -> Result<(), Error> {
+    fn replay(&mut self, event: &Event, hardware: Option<[Hash; 3]>) -> Result<(), Error> {
+        let foreign = |recorded: Hash| hardware.is_some_and(|known| !known.contains(&recorded));
         match event {
             Event::Intent(intent) => {
-                if intent.hardware != hardware {
+                if foreign(intent.hardware) {
                     return Err(Error::FingerprintMismatch);
                 }
                 let mut unique = BTreeSet::new();
@@ -316,7 +336,7 @@ impl History {
                 hardware: recorded,
                 plan,
             } => {
-                if *recorded != hardware {
+                if foreign(*recorded) {
                     return Err(Error::FingerprintMismatch);
                 }
                 if self.pending.is_some() {
@@ -335,7 +355,7 @@ impl History {
                 hardware: recorded,
                 entries,
             } => {
-                if *recorded != hardware {
+                if foreign(*recorded) {
                     return Err(Error::FingerprintMismatch);
                 }
                 if self.pending.is_some() || entries.len() > 1024 {
@@ -348,16 +368,57 @@ impl History {
                     self.contested.insert(entry.target, entry.cause.clone());
                 }
             }
+            Event::Reboot {
+                hardware: recorded,
+                owned,
+            } => {
+                if foreign(*recorded) {
+                    return Err(Error::FingerprintMismatch);
+                }
+                let mut unique = BTreeSet::new();
+                if owned.len() > 1024
+                    || owned.iter().any(|entry| {
+                        !unique.insert(entry.target) || !entry.target.valid(&entry.value)
+                    })
+                {
+                    return Err(Error::InvalidJournal);
+                }
+                self.pending = None;
+                self.contested.clear();
+                self.owned = owned
+                    .iter()
+                    .map(|entry| Change {
+                        target: entry.target,
+                        before: entry.value.clone(),
+                        after: entry.value.clone(),
+                    })
+                    .collect();
+                self.owned.sort_unstable_by_key(|change| change.target);
+            }
         }
         Ok(())
     }
 }
 
+/// The journal file while this process holds its lock.
+struct Locked(File);
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // Closing alone is not enough: a child forked by another thread shares
+        // the descriptor until it execs, and would keep the lock that long.
+        let _ = self.0.unlock();
+    }
+}
+
 pub struct Runtime {
-    file: File,
+    file: Locked,
     history: History,
     head: Option<Hash>,
     hashes: FingerprintHashes,
+    boot: Boot,
+    /// The newest journal entry belongs to an earlier boot.
+    stale: bool,
     failed: bool,
     wal_write_us: u64,
     wal_len: u64,
@@ -372,15 +433,32 @@ impl Runtime {
                 if !rustix::process::geteuid().is_root() {
                     return Err(Error::PrivilegeRequired);
                 }
-                return Self::open(Path::new("/var/lib/aot-tune"), hashes);
+                return Self::open_at(
+                    Path::new("/var/lib/aot-tune"),
+                    hashes,
+                    Boot::read(backend.root()),
+                );
             }
             #[cfg(not(target_os = "linux"))]
             return Err(Error::PrivilegeRequired);
         }
-        Self::open(&backend.root().join(".aot-tune"), hashes)
+        Self::open_at(
+            &backend.root().join(".aot-tune"),
+            hashes,
+            Boot::read(backend.root()),
+        )
     }
 
+    /// Opens a journal without boot information.
     pub fn open(directory: &Path, hashes: FingerprintHashes) -> Result<Self, Error> {
+        Self::open_at(directory, hashes, Boot::default())
+    }
+
+    pub fn open_at(
+        directory: &Path,
+        hashes: FingerprintHashes,
+        boot: Boot,
+    ) -> Result<Self, Error> {
         ensure_private_directory(directory)?;
         let path = directory.join("runtime.wal");
         match fs::symlink_metadata(&path) {
@@ -396,7 +474,7 @@ impl Runtime {
             Err(error) => return Err(error.into()),
         }
         #[cfg(target_os = "linux")]
-        let mut file: File = {
+        let file: File = {
             // Prevent a final-component symlink or a mount swap at the state file.
             use rustix::fs::{Mode, OFlags, ResolveFlags};
             let base = rustix::fs::open(
@@ -416,7 +494,7 @@ impl Runtime {
             .into()
         };
         #[cfg(not(target_os = "linux"))]
-        let mut file = {
+        let file = {
             let mut open = fs::OpenOptions::new();
             open.read(true).write(true).create(true).truncate(false);
             #[cfg(unix)]
@@ -431,11 +509,12 @@ impl Runtime {
             return Err(Error::InvalidJournal);
         }
         file.try_lock().map_err(|_| Error::Busy)?;
+        let mut file = Locked(file);
         if metadata.len() == 0 {
             sync_parent(&path)?;
         }
         let mut bytes = Vec::new();
-        (&mut file)
+        (&mut file.0)
             .take(MAX_JOURNAL_BYTES + 1)
             .read_to_end(&mut bytes)?;
         if bytes.len() as u64 > MAX_JOURNAL_BYTES {
@@ -445,7 +524,7 @@ impl Runtime {
             .iter()
             .rposition(|&b| b == b'\n')
             .map_or(0, |index| index + 1);
-        let mut history = History::default();
+        let mut records = Vec::new();
         let mut head = None;
         for line in bytes[..complete].split_inclusive(|byte| *byte == b'\n') {
             let record: Record = serde_json::from_slice(line).map_err(|_| Error::InvalidJournal)?;
@@ -455,19 +534,44 @@ impl Runtime {
             {
                 return Err(Error::InvalidJournal);
             }
-            history.replay(&record.payload.event, hashes.h_hw)?;
             head = Some(record.hash);
+            records.push(record.payload);
         }
+        // Entries without a boot ID are dated by the journal's last write.
+        let written = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+        let predates = written
+            .zip(boot.started)
+            .is_some_and(|(written, started)| written.as_secs() < started);
+        let earlier = |recorded: &Option<String>| match (recorded, &boot.id) {
+            (Some(recorded), Some(current)) => recorded != current,
+            (None, Some(_)) => predates,
+            _ => false,
+        };
+        let last_reboot = records
+            .iter()
+            .rposition(|payload| matches!(payload.event, Event::Reboot { .. }));
+        let mut history = History::default();
+        for (index, payload) in records.iter().enumerate() {
+            let settled = last_reboot.is_some_and(|reboot| index < reboot)
+                || earlier(&payload.boot);
+            history.replay(&payload.event, (!settled).then(|| hashes.journal_bindings()))?;
+        }
+        let stale = records.last().is_some_and(|payload| earlier(&payload.boot));
         if complete < bytes.len() {
-            file.set_len(complete as u64)?;
-            file.sync_all()?;
+            file.0.set_len(complete as u64)?;
+            file.0.sync_all()?;
         }
-        file.seek(SeekFrom::End(0))?;
+        file.0.seek(SeekFrom::End(0))?;
         Ok(Self {
             file,
             history,
             head,
             hashes,
+            boot,
+            stale,
             failed: false,
             wal_write_us: 0,
             wal_len: complete as u64,
@@ -482,6 +586,7 @@ impl Runtime {
         let payload = Payload {
             schema: 1,
             previous: self.head,
+            boot: self.boot.id.clone(),
             event,
         };
         let hash = Hash::of(&payload)?;
@@ -497,10 +602,8 @@ impl Runtime {
             return Err(Error::JournalFull);
         }
         let started = Instant::now();
-        if let Err(error) = self
-            .file
-            .write_all(&bytes)
-            .and_then(|()| self.file.sync_data())
+        let file = &mut self.file.0;
+        if let Err(error) = file.write_all(&bytes).and_then(|()| file.sync_data())
         {
             self.failed = true;
             return Err(error.into());
@@ -509,7 +612,7 @@ impl Runtime {
         self.wal_len += bytes.len() as u64;
         self.wal_records += 1;
         self.history
-            .replay(&record.payload.event, self.hashes.h_hw)?;
+            .replay(&record.payload.event, Some(self.hashes.journal_bindings()))?;
         self.head = Some(hash);
         Ok(())
     }
@@ -528,8 +631,11 @@ impl Runtime {
 
     pub fn validate_plan(artifact: &Artifact, hashes: FingerprintHashes) -> Result<Hash, Error> {
         let hash = artifact.validated_hash().ok_or(Error::InvalidPlan)?;
-        if Hash::parse_hex(&artifact.plan.h_hw) != Some(hashes.h_hw)
-            || Hash::parse_hex(&artifact.plan.fingerprint) != Some(hashes.full)
+        let h_hw = Hash::parse_hex(&artifact.plan.h_hw);
+        let full = Hash::parse_hex(&artifact.plan.fingerprint);
+        if !h_hw
+            .zip(full)
+            .is_some_and(|(h_hw, full)| hashes.accepts_plan(h_hw, full))
         {
             return Err(Error::FingerprintMismatch);
         }
@@ -578,7 +684,7 @@ impl Runtime {
         self.recover(backend, Fault::None)?;
         if !self.history.approved.contains(&hash) {
             self.append(Event::Approve {
-                hardware: self.hashes.h_hw,
+                hardware: self.hashes.platform,
                 plan: hash,
             })?;
         }
@@ -680,9 +786,10 @@ impl Runtime {
         mode: ApplyMode<'_>,
         fault: Fault,
     ) -> Result<Report, Error> {
-        self.recover(backend, Fault::None)?;
+        let rebaselined = self.recover(backend, Fault::None)?.rebaselined;
         let prepare_started = Instant::now();
         let mut report = Report::new(State::Committed);
+        report.rebaselined = rebaselined;
         report.compilation_skips = artifact.plan.skipped.clone();
         report.partial = !report.compilation_skips.is_empty();
         let mut satisfied = BTreeSet::new();
@@ -792,7 +899,7 @@ impl Runtime {
             satisfied.insert(target);
         }
         let intent = Intent {
-            hardware: self.hashes.h_hw,
+            hardware: self.hashes.platform,
             plan: Some(hash),
             changes: Vec::new(),
             release: Vec::new(),
@@ -835,14 +942,15 @@ impl Runtime {
             return Ok(());
         }
         self.append(Event::Contested {
-            hardware: self.hashes.h_hw,
+            hardware: self.hashes.platform,
             entries,
         })
     }
 
     pub fn revert(&mut self, backend: &mut impl Backend, fault: Fault) -> Result<Report, Error> {
-        self.recover(backend, Fault::None)?;
+        let rebaselined = self.recover(backend, Fault::None)?.rebaselined;
         let mut report = Report::new(State::Committed);
+        report.rebaselined = rebaselined;
         let mut candidates = Vec::new();
         let mut release = Vec::new();
         for owner in self.history.owned.iter().rev() {
@@ -859,7 +967,7 @@ impl Runtime {
             }
         }
         let intent = Intent {
-            hardware: self.hashes.h_hw,
+            hardware: self.hashes.platform,
             plan: None,
             changes: Vec::new(),
             release,
@@ -878,12 +986,50 @@ impl Runtime {
         Ok(report)
     }
 
+    /// After a reboot, own the same controls at their present values: nothing
+    /// needs restoring, and no outside owner changed them.
+    fn reconcile_boot(&mut self, backend: &impl Backend) -> Result<Vec<Target>, Error> {
+        if !self.stale {
+            return Ok(Vec::new());
+        }
+        let released = self
+            .history
+            .contested
+            .iter()
+            .filter(|(_, cause)| **cause == Cause::Drift)
+            .map(|(target, _)| *target);
+        let targets: BTreeSet<_> = self
+            .history
+            .owned
+            .iter()
+            .map(|owner| owner.target)
+            .chain(released)
+            .collect();
+        let owned: Vec<_> = targets
+            .into_iter()
+            .filter_map(|target| {
+                let value = backend.observe(target).ok()?.current;
+                target.valid(&value).then_some(Owned { target, value })
+            })
+            .collect();
+        let rebaselined = owned.iter().map(|entry| entry.target).collect();
+        self.append(Event::Reboot {
+            hardware: self.hashes.platform,
+            owned,
+        })?;
+        self.stale = false;
+        Ok(rebaselined)
+    }
+
     pub fn recover(&mut self, backend: &mut impl Backend, fault: Fault) -> Result<Report, Error> {
         if self.failed {
             return Err(Error::InvalidJournal);
         }
+        let rebaselined = self.reconcile_boot(backend)?;
         let Some(intent) = &self.history.pending else {
-            return Ok(Report::new(State::Discovered));
+            let mut report = Report::new(State::Discovered);
+            report.rebaselined = rebaselined;
+            return Ok(report);
         };
         let mut report = Report::new(State::RolledBack);
         for change in intent.changes.iter().rev() {

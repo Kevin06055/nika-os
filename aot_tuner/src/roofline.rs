@@ -1,3 +1,10 @@
+//! Cache-aware roofline arithmetic.
+//!
+//! Deferred: nothing in the tuner measures peak FLOPs, so no plan is derived
+//! from this model. There are no built-in peak or bandwidth figures, and a
+//! caller without a measurement gets an error.
+
+use crate::calibration::Metrics;
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -29,17 +36,6 @@ pub struct BandwidthTiers {
     pub dram_bytes_per_sec: f64,
 }
 
-impl Default for BandwidthTiers {
-    fn default() -> Self {
-        Self {
-            l1_bytes_per_sec: 256.0 * 1e9,
-            l2_bytes_per_sec: 128.0 * 1e9,
-            l3_bytes_per_sec: 64.0 * 1e9,
-            dram_bytes_per_sec: 51.2 * 1e9,
-        }
-    }
-}
-
 impl BandwidthTiers {
     pub fn for_tier(&self, tier: CacheTier) -> f64 {
         match tier {
@@ -64,14 +60,32 @@ pub enum RooflineError {
     NonPositiveBytes,
     InvalidPeakCompute,
     InvalidBandwidth,
+    PeakComputeUnavailable,
+}
+
+/// Where a peak floating-point rate comes from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PeakCompute {
+    Unavailable,
+    /// FLOPs per second from a floating-point benchmark.
+    Measured(f64),
+}
+
+impl PeakCompute {
+    /// Calibration times integer operations and streaming reads. Neither is a
+    /// FLOP rate, so this stays unavailable until calibration measures one.
+    pub fn from_calibration(_metrics: &Metrics) -> Self {
+        Self::Unavailable
+    }
 }
 
 impl fmt::Display for RooflineError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NonPositiveBytes => write!(f, "bytes must be greater than zero"),
-            Self::InvalidPeakCompute => write!(f, "peak compute must be finite and non-negative"),
+            Self::InvalidPeakCompute => write!(f, "peak compute must be finite and positive"),
             Self::InvalidBandwidth => write!(f, "bandwidth tiers must be finite and positive"),
+            Self::PeakComputeUnavailable => write!(f, "no peak floating-point rate was measured"),
         }
     }
 }
@@ -100,8 +114,19 @@ impl RooflineModel {
         Ok(model)
     }
 
+    pub fn from_peak(
+        peak: PeakCompute,
+        bandwidth: BandwidthTiers,
+        caches: CacheHierarchy,
+    ) -> Result<Self, RooflineError> {
+        match peak {
+            PeakCompute::Measured(rate) => Self::new(rate, bandwidth, caches),
+            PeakCompute::Unavailable => Err(RooflineError::PeakComputeUnavailable),
+        }
+    }
+
     pub fn validate(&self) -> Result<(), RooflineError> {
-        if !self.peak_flops_per_sec.is_finite() || self.peak_flops_per_sec < 0.0 {
+        if !self.peak_flops_per_sec.is_finite() || self.peak_flops_per_sec <= 0.0 {
             return Err(RooflineError::InvalidPeakCompute);
         }
         for tier in [CacheTier::L1, CacheTier::L2, CacheTier::L3, CacheTier::Dram] {

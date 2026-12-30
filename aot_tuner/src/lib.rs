@@ -1,11 +1,13 @@
 #![forbid(unsafe_code)]
 
 pub mod batch;
+pub mod boot;
 pub mod calibration;
 pub mod capability;
 pub mod fastplan;
 pub mod fingerprint;
 pub mod graph;
+pub mod hw;
 pub mod kernel;
 pub mod planner;
 pub mod power;

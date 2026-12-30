@@ -4,6 +4,7 @@ mod profile_cli;
 
 use aot_tuner::capability::{Capability, Registry};
 use aot_tuner::fingerprint::{canonical_bytes, Evidence, Fingerprint};
+use aot_tuner::hw::{pci_gpus, Graphics, ReportFile, VulkanInfo};
 use aot_tuner::planner::{Action, ActionNode, Plan, Profile};
 use aot_tuner::topology::Sysfs;
 use serde_json::json;
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "Usage:
-  aot_tuner <discover|dry-run> [--sysfs DIR] [--evidence FILE]
+  aot_tuner <discover|dry-run> [--sysfs DIR] [--evidence FILE] [--vulkan-report FILE]
   aot_tuner <compile|calibrate> [--profile NAME] [--workload NAME] [--out-dir DIR] [--sysroot DIR]
   aot_tuner plan --profile NAME [--workload NAME] [--out-dir DIR] [--sysroot DIR]
   aot_tuner <apply|approve-profile> (--plan FILE | --profile NAME) --approve-plan HASH [--dry-run]
@@ -63,10 +64,12 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     };
     let mut fixture = None;
     let mut supplied = None;
+    let mut vulkan = None;
     while let Some(flag) = args.next() {
         let target = match flag.to_str() {
             Some("--sysfs") if fixture.is_none() => &mut fixture,
             Some("--evidence") if supplied.is_none() => &mut supplied,
+            Some("--vulkan-report") if vulkan.is_none() => &mut vulkan,
             _ => return Err(USAGE.into()),
         };
         *target = Some(PathBuf::from(args.next().ok_or(USAGE)?));
@@ -75,14 +78,22 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     let root = fixture
         .or_else(|| live.then(|| PathBuf::from("/sys")))
         .ok_or("Use --sysfs DIR to supply a Linux sysfs fixture on this platform.")?;
-    let sysfs = Sysfs::new(root);
+    let sysfs = Sysfs::new(root.clone());
     let evidence = match supplied {
         Some(path) => serde_json::from_slice::<Evidence>(
             &read_bounded(&path).map_err(|_| "Unable to read fingerprint evidence.")?,
         )
         .map_err(|_| "Invalid fingerprint evidence.")?,
         None if live => normalized_evidence(Path::new("/")),
-        None => Evidence::default(),
+        None => Evidence {
+            pci_gpus: pci_gpus(&root),
+            ..Evidence::default()
+        },
+    };
+    let graphics = match vulkan {
+        Some(report) => Graphics::probe(&ReportFile(report)),
+        None if live => Graphics::probe(&VulkanInfo::system()),
+        None => Graphics::not_run(),
     };
     let kernel = evidence.software.kernel;
     let fingerprint = Fingerprint::new(evidence);
@@ -93,6 +104,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "fingerprint": fingerprint,
         "full_hash": hashes.full.to_string(),
         "h_hw": hashes.h_hw.to_string(),
+        "legacy_h_hw": hashes.legacy.h_hw.to_string(),
+        "graphics_hash": graphics.hash()?.to_string(),
+        "graphics": graphics,
         "capabilities": discovery.registry.records().collect::<Vec<_>>(),
         "topology": discovery.topology.ok(),
     });
@@ -140,7 +154,10 @@ fn normalized_evidence(root: &Path) -> Evidence {
             .ok()
             .and_then(|data| String::from_utf8(data).ok())
     };
-    let mut evidence = Evidence::default();
+    let mut evidence = Evidence {
+        pci_gpus: pci_gpus(&root.join("sys")),
+        ..Evidence::default()
+    };
     if let Some(release) = proc_read("proc/sys/kernel/osrelease") {
         let numeric = release.trim().split('-').next().unwrap_or_default();
         let version: Option<Vec<u32>> = numeric.split('.').map(|part| part.parse().ok()).collect();

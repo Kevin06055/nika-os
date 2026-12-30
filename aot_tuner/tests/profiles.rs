@@ -1,6 +1,6 @@
 use aot_tuner::calibration::{Calibration, Metrics, Source};
 use aot_tuner::fastplan::{self, PreparedSwitch};
-use aot_tuner::fingerprint::{Evidence, Fingerprint, FingerprintHashes, Hash};
+use aot_tuner::fingerprint::{DeviceModel, Evidence, Fingerprint, FingerprintHashes, Hash};
 use aot_tuner::kernel::{Backend, FsBackend, Reading, Skip, Target, Value};
 use aot_tuner::planner::Profile;
 use aot_tuner::profile::{compile, Artifact, Snapshot, Workload};
@@ -113,8 +113,19 @@ fn fixture(root: &Path) -> FsBackend {
     FsBackend::fixture(root).unwrap()
 }
 
+/// What the CLI computes for `fixture`, which holds one PCI GPU and no cpuinfo.
 fn hashes() -> FingerprintHashes {
-    Fingerprint::new(Evidence::default()).hashes().unwrap()
+    let gpu = DeviceModel {
+        vendor_id: 0x8086,
+        model_id: 0x56a0,
+        firmware: None,
+    };
+    Fingerprint::new(Evidence {
+        pci_gpus: vec![gpu],
+        ..Evidence::default()
+    })
+    .hashes()
+    .unwrap()
 }
 
 fn approved(artifact: &Artifact) -> Hash {

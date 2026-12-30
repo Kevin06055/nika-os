@@ -1,4 +1,4 @@
-use crate::fingerprint::Hash;
+use crate::fingerprint::{FingerprintHashes, Hash};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -181,6 +181,29 @@ pub fn load(store: &Path, h_hw: Hash) -> io::Result<Option<Calibration>> {
     let calibration: Calibration = read_limited(file)?;
     calibration.validate(h_hw)?;
     Ok(Some(calibration))
+}
+
+/// The cache for this machine, else its schema-1 cache rebound to the current
+/// `h_hw`. The flag reports a rebound entry, which the caller may persist; the
+/// old file stays for a rollback.
+pub fn load_compatible(
+    store: &Path,
+    hashes: FingerprintHashes,
+) -> io::Result<Option<(Calibration, bool)>> {
+    if let Some(current) = load(store, hashes.h_hw)? {
+        return Ok(Some((current, false)));
+    }
+    let Some(old) = load(store, hashes.legacy.h_hw)? else {
+        return Ok(None);
+    };
+    let evidence = old.evidence;
+    let rebound = Calibration::new(
+        hashes.h_hw,
+        evidence.source,
+        evidence.topology,
+        evidence.metrics,
+    )?;
+    Ok(Some((rebound, true)))
 }
 
 pub fn fixture(path: &Path) -> io::Result<Metrics> {

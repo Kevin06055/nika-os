@@ -1,0 +1,133 @@
+GPU id : 0 (Intel(R) RaptorLake-S Mobile Graphics Controller) [VK_KHR_win32_surface]:
+
+Device Properties and Extensions:
+=================================
+GPU0:
+VkPhysicalDeviceProperties:
+	apiVersion        = 1.4.323 (4211011)
+	driverVersion     = 101.7088 (1661872)
+	vendorID          = 0x8086
+	deviceID          = 0xa788
+	deviceType        = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+	deviceName        = Intel(R) RaptorLake-S Mobile Graphics Controller
+	pipelineCacheUUID = 00000001-0000-4000-8000-000000000000
+VkPhysicalDeviceVulkan12Properties:
+	deviceUUID                                           = 99999999-9999-4999-8999-999999999999
+	driverID                                             = DRIVER_ID_INTEL_PROPRIETARY_WINDOWS
+	driverName                                           = Intel Corporation
+	driverInfo                                           = 101.7088
+VkPhysicalDeviceMemoryProperties:
+memoryHeaps: count = 1
+	memoryHeaps[0]:
+		size   = 17016659968 (0x3f645a000) (15.85 GiB)
+		flags: count = 1
+			MEMORY_HEAP_DEVICE_LOCAL_BIT
+memoryTypes: count = 3
+	memoryTypes[0]:
+		heapIndex     = 0
+		propertyFlags = 0x0001: count = 1
+			MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+	memoryTypes[1]:
+		heapIndex     = 0
+		propertyFlags = 0x0007: count = 3
+			MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+			MEMORY_PROPERTY_HOST_VISIBLE_BIT
+			MEMORY_PROPERTY_HOST_COHERENT_BIT
+	memoryTypes[2]:
+		heapIndex     = 0
+		propertyFlags = 0x000f: count = 4
+			MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+			MEMORY_PROPERTY_HOST_VISIBLE_BIT
+			MEMORY_PROPERTY_HOST_COHERENT_BIT
+			MEMORY_PROPERTY_HOST_CACHED_BIT
+GPU1:
+VkPhysicalDeviceProperties:
+	apiVersion        = 1.4.357 (4211045)
+	driverVersion     = 621.47.0.0 (2605432832)
+	vendorID          = 0x10de
+	deviceID          = 0x27e0
+	deviceType        = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+	deviceName        = NVIDIA GeForce RTX 4080 Laptop GPU
+	pipelineCacheUUID = 00000002-0000-4000-8000-000000000000
+VkPhysicalDeviceVulkan12Properties:
+	deviceUUID                                           = 99999999-9999-4999-8999-999999999999
+	driverID                                             = DRIVER_ID_NVIDIA_PROPRIETARY
+	driverName                                           = NVIDIA
+	driverInfo                                           = 621.47
+VkPhysicalDeviceMemoryProperties:
+memoryHeaps: count = 2
+	memoryHeaps[0]:
+		size   = 12577669120 (0x2edb00000) (11.71 GiB)
+		flags: count = 1
+			MEMORY_HEAP_DEVICE_LOCAL_BIT
+	memoryHeaps[1]:
+		size   = 17016659968 (0x3f645a000) (15.85 GiB)
+		flags:
+			None
+memoryTypes: count = 5
+	memoryTypes[0]:
+		heapIndex     = 1
+		propertyFlags = 0x0000:
+			None
+	memoryTypes[1]:
+		heapIndex     = 0
+		propertyFlags = 0x0001: count = 1
+			MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+	memoryTypes[2]:
+		heapIndex     = 1
+		propertyFlags = 0x0006: count = 2
+			MEMORY_PROPERTY_HOST_VISIBLE_BIT
+			MEMORY_PROPERTY_HOST_COHERENT_BIT
+				None
+	memoryTypes[3]:
+		heapIndex     = 1
+		propertyFlags = 0x000e: count = 3
+			MEMORY_PROPERTY_HOST_VISIBLE_BIT
+			MEMORY_PROPERTY_HOST_COHERENT_BIT
+			MEMORY_PROPERTY_HOST_CACHED_BIT
+				None
+	memoryTypes[4]:
+		heapIndex     = 0
+		propertyFlags = 0x0007: count = 3
+			MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+			MEMORY_PROPERTY_HOST_VISIBLE_BIT
+			MEMORY_PROPERTY_HOST_COHERENT_BIT
+				None
+GPU2:
+VkPhysicalDeviceProperties:
+	apiVersion        = 1.4.323 (4211011)
+	driverVersion     = 101.7088 (1661872)
+	vendorID          = 0x8086
+	deviceID          = 0xa788
+	deviceType        = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+	deviceName        = Intel(R) RaptorLake-S Mobile Graphics Controller
+	pipelineCacheUUID = 00000001-0000-4000-8000-000000000000
+VkPhysicalDeviceVulkan12Properties:
+	deviceUUID                                           = 99999999-9999-4999-8999-999999999999
+	driverID                                             = DRIVER_ID_INTEL_PROPRIETARY_WINDOWS
+	driverName                                           = Intel Corporation
+	driverInfo                                           = 101.7088
+VkPhysicalDeviceMemoryProperties:
+memoryHeaps: count = 1
+	memoryHeaps[0]:
+		size   = 17016659968 (0x3f645a000) (15.85 GiB)
+		flags: count = 1
+			MEMORY_HEAP_DEVICE_LOCAL_BIT
+memoryTypes: count = 3
+	memoryTypes[0]:
+		heapIndex     = 0
+		propertyFlags = 0x0001: count = 1
+			MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+	memoryTypes[1]:
+		heapIndex     = 0
+		propertyFlags = 0x0007: count = 3
+			MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+			MEMORY_PROPERTY_HOST_VISIBLE_BIT
+			MEMORY_PROPERTY_HOST_COHERENT_BIT
+	memoryTypes[2]:
+		heapIndex     = 0
+		propertyFlags = 0x000f: count = 4
+			MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+			MEMORY_PROPERTY_HOST_VISIBLE_BIT
+			MEMORY_PROPERTY_HOST_COHERENT_BIT
+			MEMORY_PROPERTY_HOST_CACHED_BIT
