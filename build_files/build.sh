@@ -21,9 +21,16 @@ if (( ${#missing_pkgs[@]} > 0 )); then
     dnf5 -y copr disable bieszczaders/kernel-cachyos-addons || true
 fi
 
-# 4. Enable system services. nika-aotd.service is installed but intentionally not
+# 4. aot_tuner reads GPUs with vulkaninfo. Bazzite ships it; keep it if that changes.
+command -v vulkaninfo >/dev/null || dnf5 -y install vulkan-tools
+
+# 5. Enable system services. nika-aotd.service is installed but intentionally not
 # enabled at boot: its `aot_tuner serve` command is a launcher-driven stdio session.
 systemctl enable podman.socket
 systemctl enable scx_loader.service
 # Creates the aot-tune-workload cpuset group at boot; it applies no tuning.
 systemctl enable nika-workload-cgroup.service
+
+# 6. Fail the build, not the boot, if the tuner or its old name does not run.
+/usr/libexec/nika/aot_tuner --help >/dev/null
+/usr/libexec/nika/aot_tune --help >/dev/null

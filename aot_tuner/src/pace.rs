@@ -87,6 +87,27 @@ impl Guard {
         }
     }
 
+    /// Reads the guard from a switch report: one JSON document, or the last line
+    /// `serve` printed. `None` when that is not a report, so nothing is known.
+    pub fn from_switch_report(text: &str) -> Option<Self> {
+        let report: serde_json::Value = serde_json::from_str(text)
+            .or_else(|_| serde_json::from_str(text.trim_end().lines().last().unwrap_or_default()))
+            .ok()?;
+        report.get("state")?;
+        Some(match report.get("pacing_guard") {
+            None => Self::Clear,
+            Some(name) => Self::reported(Some(name.as_str().unwrap_or_default())),
+        })
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Clear => "clear",
+            Self::Downgrade => "downgrade",
+            Self::Yield => "yield",
+        }
+    }
+
     pub fn is_clear(&self) -> bool {
         *self == Self::Clear
     }
@@ -128,6 +149,20 @@ pub struct ExercisedSurface {
     pub wait_method: WaitMethod,
     /// Waits that returned success. Zero proves nothing.
     pub completed_waits: u32,
+}
+
+impl ExercisedSurface {
+    /// The newest `event=surface_report` line of a runner log, or a bare record.
+    /// A damaged newest line is `None`: an older one no longer describes the
+    /// surface.
+    pub fn from_log(log: &str) -> Option<Self> {
+        let record = log
+            .lines()
+            .rev()
+            .find_map(|line| line.trim().strip_prefix("event=surface_report json="))
+            .unwrap_or(log);
+        serde_json::from_str(record).ok()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

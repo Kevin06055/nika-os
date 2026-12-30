@@ -1,10 +1,25 @@
-FROM ghcr.io/kevin06055/nika-os:latest
+ARG BASE_IMAGE=ghcr.io/kevin06055/nika-os:latest
+FROM ${BASE_IMAGE}
+
+# Stop here if the base image predates the tuner, so no ISO ships without it.
+RUN bash -euo pipefail -c '\
+    /usr/libexec/nika/aot_tuner --help >/dev/null; \
+    /usr/libexec/nika/aot_tune --help >/dev/null; \
+    command -v vulkaninfo; \
+    systemctl is-enabled nika-workload-cgroup.service'
 
 # Live-ISO-only packages (kept out of the installed OS image)
 RUN dnf install -y --setopt=install_weak_deps=False \
       dracut-live \
       grub2-efi-x64-cdboot \
+      livesys-scripts \
     && dnf clean all
+
+# Create the live user and log it in to Plasma. The image itself has no account.
+RUN bash -euo pipefail -c '\
+    sed -i "s/^livesys_session=.*/livesys_session=kde/" /etc/sysconfig/livesys; \
+    grep -qx "livesys_session=kde" /etc/sysconfig/livesys; \
+    systemctl enable livesys.service livesys-late.service'
 
 # Bridge Fedora/bootc's /usr/lib/efi layout into /boot/efi/EFI for Titanoboa
 RUN bash -euo pipefail -c '\
@@ -16,8 +31,10 @@ RUN bash -euo pipefail -c '\
       find /boot/efi/EFI -maxdepth 2 -name "$f" | grep -q . || { echo "Missing $f under /boot/efi/EFI" >&2; exit 1; }; \
     done'
 
-# Rebuild live initramfs with dmsquash-live so it can mount /LiveOS/squashfs.img
+# Rebuild live initramfs with dmsquash-live so it can mount /LiveOS/squashfs.img.
+# /root links to a directory that is missing here, and dracut fails to copy it.
 RUN bash -euo pipefail -c '\
+    mkdir -p "$(realpath -m /root)"; \
     shopt -s nullglob; \
     kernels=(/usr/lib/modules/*/vmlinuz); \
     if [ "${#kernels[@]}" -ne 1 ]; then \

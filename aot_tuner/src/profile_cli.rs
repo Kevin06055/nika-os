@@ -1,10 +1,10 @@
-use crate::{normalized_evidence, read_bounded, USAGE};
+use crate::{normalized_evidence, read_bounded, read_log, USAGE};
 use aot_tuner::calibration::{self, Calibration, Source};
 use aot_tuner::fastplan::{self, PreparedSwitch, MAX_FASTPLAN_BYTES};
 use aot_tuner::fingerprint::{Fingerprint, FingerprintHashes, Hash};
 use aot_tuner::hw::{Graphics, ProbeStatus, ReportFile, VulkanProbe};
 use aot_tuner::kernel::FsBackend;
-use aot_tuner::pace::{Contract, Guard, PresentPath, Request};
+use aot_tuner::pace::{Contract, ExercisedSurface, Guard, PresentPath, Request};
 use aot_tuner::planner::Profile;
 use aot_tuner::power::LimiterOwner;
 use aot_tuner::profile::{Artifact, Snapshot, Workload};
@@ -75,6 +75,7 @@ impl Options {
                 ("launch-profile", Some("--limiter")) => "limiter",
                 ("launch-profile", Some("--present-path")) => "present-path",
                 ("launch-profile", Some("--pacing-guard")) => "pacing-guard",
+                ("launch-profile", Some("--surface-report")) => "surface-report",
                 ("launch-profile", Some("--vulkan-report")) => "vulkan-report",
                 ("apply" | "switch-profile" | "approve-profile", Some("--approve-plan")) => {
                     "approval"
@@ -122,7 +123,9 @@ impl Options {
             })
             .transpose()?;
         if present_path.is_none()
-            && (values.contains_key("vulkan-report") || values.contains_key("pacing-guard"))
+            && ["vulkan-report", "pacing-guard", "surface-report"]
+                .iter()
+                .any(|key| values.contains_key(key))
         {
             return Err(USAGE.into());
         }
@@ -197,6 +200,13 @@ impl Options {
                 }
             })
             .transpose()?;
+        let surface = self
+            .path("surface-report")
+            .map(|file| -> CliResult<ExercisedSurface> {
+                ExercisedSurface::from_log(&read_log(file)?)
+                    .ok_or_else(|| "No surface report in the supplied log.".into())
+            })
+            .transpose()?;
         Ok(Some(Contract::new(&Request {
             path,
             mode,
@@ -207,7 +217,7 @@ impl Options {
                     .map(|name| name.to_str().unwrap_or_default()),
             ),
             graphics: graphics.as_ref(),
-            surface: None,
+            surface: surface.as_ref(),
         })?))
     }
 

@@ -7,6 +7,7 @@ use aot_tuner::compare::{compare, Verdict};
 use aot_tuner::fingerprint::{canonical_bytes, Evidence, Fingerprint};
 use aot_tuner::hw::{pci_gpus, Graphics, ReportFile, VulkanInfo, VulkanProbe};
 use aot_tuner::presentation::Presentation;
+use aot_tuner::pace::Guard;
 use aot_tuner::planner::{Action, ActionNode, Plan, Profile};
 use aot_tuner::topology::Sysfs;
 use serde_json::json;
@@ -22,12 +23,13 @@ const USAGE: &str = "Usage:
   aot_tuner plan --profile NAME [--workload NAME] [--out-dir DIR] [--sysroot DIR]
   aot_tuner <apply|approve-profile> (--plan FILE | --profile NAME) --approve-plan HASH [--dry-run]
   aot_tuner <switch-profile|launch-profile> (--plan FILE | --profile NAME) [--workload NAME] [--out-dir DIR] [--sysroot DIR]
-  aot_tuner launch-profile ... [--limiter NAME] [--present-path NAME [--vulkan-report FILE] [--pacing-guard NAME]]
+  aot_tuner launch-profile ... [--limiter NAME] [--present-path NAME [--vulkan-report FILE] [--surface-report FILE] [--pacing-guard NAME]]
   aot_tuner serve [--workload NAME] [--out-dir DIR] [--sysroot DIR]
   aot_tuner <revert|recover> [--sysroot DIR] [--evidence FILE]
   aot_tuner provision-cgroup [--sysroot DIR]
   aot_tuner pace-report --ps1-log FILE
   aot_tuner pace-compare <LOG|DIR>...
+  aot_tuner pacing-guard [REPORT]
   Profiles: performance, balanced, battery
   Workloads: general, nika-interactive, nika-relinked
   Limiters: none, nika-pace, gamescope, driver-low-latency
@@ -68,6 +70,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     if command == "pace-compare" {
         return pace_compare(args);
+    }
+    if command == "pacing-guard" {
+        return pacing_guard(args);
     }
     let dry_run = match command.to_str() {
         Some("discover") => false,
@@ -206,6 +211,34 @@ fn pace_compare(
         return Err("A pacing check failed.".into());
     }
     Ok(())
+}
+
+/// Prints the guard of a switch report, from a file or standard input, for a
+/// wrapper to export as NIKA_PACING_GUARD. An unreadable report still prints the
+/// strictest guard, so a script that ignores the exit code stays safe.
+fn pacing_guard(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (file, None) = (args.next(), args.next()) else {
+        return Err(USAGE.into());
+    };
+    let text = match file {
+        Some(file) => read_log(Path::new(&file)),
+        None => {
+            let mut bytes = Vec::new();
+            io::stdin()
+                .lock()
+                .take(MAX_LOG_BYTES)
+                .read_to_end(&mut bytes)
+                .map(|_| String::from_utf8_lossy(&bytes).into_owned())
+                .map_err(Into::into)
+        }
+    };
+    let guard = text.and_then(|text| {
+        Guard::from_switch_report(&text).ok_or_else(|| "This is not a switch report.".into())
+    });
+    println!("{}", guard.as_ref().map_or(Guard::Yield, |guard| *guard).name());
+    guard.map(|_| ())
 }
 
 fn read_log(path: &Path) -> Result<String, Box<dyn std::error::Error>> {

@@ -1,10 +1,11 @@
 //! Scores for a set of player logs. Every log here is generated; captures of real
 //! games stay out of the repository.
 
-use aot_tuner::compare::{compare, Failure, Ignored, Summary, Trend, Verdict};
+use aot_tuner::compare::{compare, compare_with, Failure, Ignored, Summary, Trend, Verdict};
 use aot_tuner::pace::Guard;
 use aot_tuner::planner::Profile;
 use aot_tuner::power::{policy, BASELINE};
+use aot_tuner::system::{GuestRun, GuestSystem, Ps1};
 use serde_json::Value as Json;
 use std::process::Command;
 
@@ -338,6 +339,83 @@ fn a_guard_is_compared_with_its_own_mode() {
         .find(|comparison| comparison.cell == "performance/yield")
         .unwrap();
     assert_eq!(guarded.against, "performance/clear");
+}
+
+fn guarded(p99_ms: f64) -> Summary {
+    let mut logs = two_titles(|_| {});
+    for title in ["first_game", "second_game"] {
+        for _ in 0..RUNS {
+            let mut log = Log { title, ..GOOD }.mode("performance");
+            log.guard = "yield";
+            log.budget = "spin_us=0 max_sleep_us=2000";
+            log.spin_ms = 0.0;
+            log.p99_ms = p99_ms;
+            logs.push(log);
+        }
+    }
+    summarize(&logs)
+}
+
+#[test]
+fn a_guard_may_cost_up_to_the_spin_it_removes() {
+    let p99 = |summary: &Summary| {
+        summary
+            .comparisons
+            .iter()
+            .find(|comparison| comparison.cell == "performance/yield")
+            .and_then(|comparison| {
+                comparison
+                    .deltas
+                    .iter()
+                    .find(|delta| delta.metric == "p99_ns")
+            })
+            .unwrap()
+            .trend
+    };
+    // Yield gives up 0.7 ms of spin, so 0.5 ms later is what it was asked for.
+    let expected = guarded(21.5);
+    assert_eq!(p99(&expected), Trend::GuardCost);
+    assert_eq!(expected.verdict, Verdict::Pass);
+    // Beyond that something else is wrong.
+    let excessive = guarded(21.8);
+    assert_eq!(p99(&excessive), Trend::Regression);
+    assert_eq!(excessive.verdict, Verdict::Regressed);
+}
+
+/// Stands in for a console that is added later.
+struct OtherConsole;
+
+impl GuestSystem for OtherConsole {
+    fn name(&self) -> &'static str {
+        "other"
+    }
+
+    fn parse(&self, log: &str) -> Option<GuestRun> {
+        Ps1.parse(log.strip_prefix("OTHER\n")?)
+    }
+}
+
+#[test]
+fn another_system_is_scored_without_changing_the_comparison() {
+    let mut named: Vec<_> = set("same_name", |_| {})
+        .iter()
+        .enumerate()
+        .map(|(index, log)| (format!("a{index:02}.log"), log.text()))
+        .collect();
+    let other: Vec<_> = named
+        .iter()
+        .map(|(name, text)| (name.replace('a', "b"), format!("OTHER\n{text}")))
+        .collect();
+    named.extend(other);
+    let summary = compare_with(&[&OtherConsole, &Ps1], &named);
+    // The same title on two consoles is two workloads, never one comparison.
+    let systems: Vec<_> = summary
+        .workloads
+        .iter()
+        .map(|workload| (workload.system, workload.cells.len()))
+        .collect();
+    assert_eq!(systems, [("other", 3), ("ps1", 3)]);
+    assert_eq!(summary.verdict, Verdict::Pass);
 }
 
 #[test]

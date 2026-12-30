@@ -9,3 +9,6 @@ _build-*/**
 aot_tuner/.toolchain/
 aot_tuner/target/
 nika-aotd/target/
+# Local reference checkouts, several GB and unused by the build
+thirdparty/
+docs/

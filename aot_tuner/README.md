@@ -43,9 +43,9 @@ Only one component may limit the frame rate. `launch-profile --limiter <none|nik
 
 The PS1 player blits through X11 or GDI and runs its own guest and presenter clocks. Started with `--power-mode` and `--pacing-guard`, those clocks follow the same budgets as `nika_pace`. Without a mode, or on a player older than Commit 6A, they spin for up to 700 µs whatever the power mode.
 
-On Vulkan, `nika_pace` waits on the clock alone until its own presenter hands over a surface that has completed a present wait. The `presentation` section of `discover`, or a saved report, never counts as that. `--vulkan-report` supplies the memory class, which picks shared, direct or staged uploads; an unknown class uses staging. State keyed to `graphics_hash` also carries `device_hash`, which leaves the memory class out. That separates a reclassified device, such as a partial aperture moving to `discrete_split`, from a new device or driver.
+On Vulkan, `nika_pace` waits on the clock alone until its own presenter hands over a surface that has completed a present wait. The `presentation` section of `discover`, or a saved report, never counts as that. `--vulkan-report` supplies the memory class, which picks shared, direct or staged uploads; an unknown class uses staging. `--surface-report <runner log>` reads the newest `event=surface_report` line from `nika_host_runner`: `present_wait2` and `present_wait` give display feedback, while the fences keep clock-only pacing. State keyed to `graphics_hash` also carries `device_hash`, which leaves the memory class out. That separates a reclassified device, such as a partial aperture moving to `discrete_split`, from a new device or driver.
 
-Switch reports carry `pacing_guard` when CPU power controls are contested. `downgrade` (a power daemon is running) caps the budget at balanced. `yield` (the value changed behind the tuner) stops spinning until a reviewed `apply`. The sleep bound stays in both cases. The launcher passes the guard on, because the journal is readable only by root.
+Switch reports carry `pacing_guard` when CPU power controls are contested. `downgrade` (a power daemon is running) caps the budget at balanced. `yield` (the value changed behind the tuner) stops spinning until a reviewed `apply`. The sleep bound stays in both cases. The launcher passes the guard on, because the journal is readable only by root. `NIKA_PACING_GUARD=$(aot_tuner pacing-guard report.json)` reads it from a saved report, or from standard input; an unreadable report prints `yield` and fails.
 
 ### Spikes
 
@@ -71,7 +71,9 @@ The player's `[NIKA-PS1-SLICE]` line counts guest work only. Time blocked on a f
 - **Headroom score:** overruns, worst slice, real-time share and time blocked on audio.
 - **System score:** the weakest title's, so an easy game cannot hide a heavy one. A run that draws almost nothing is marked `blank` and does not count.
 
-Runs are compared only when title, region, frames and instruction count match. Modes are compared with balanced, the default, and a guard with its own mode. A difference is `suspected_…` when every one of 3 runs a side agrees, and confirmed at 5. `limited` means pacing is sound but a guest needs more time than a frame has. Zero audio underruns can still hide a slow guest, because the player stretches audio; `stretched_audio_periods` shows how much.
+Runs are compared only when title, region, frames and instruction count match. Modes are compared with balanced, the default, and a guard with its own mode. A difference is `suspected_…` when every one of 3 runs a side agrees, and confirmed at 5. `guard_cost` marks a guard that wakes later than its own mode by no more than the spin it removed; that is its price, not a regression. `limited` means pacing is sound but a guest needs more time than a frame has. Zero audio underruns can still hide a slow guest, because the player stretches audio; `stretched_audio_periods` shows how much.
+
+Each console is one `GuestSystem` in `src/system.rs`. Adding one there does not touch the scoring, and titles on different consoles are never compared.
 
 `launch-profile --present-path <path> --pacing-guard <name>` applies a guard to the contract. An unknown name counts as `yield`.
 
@@ -180,9 +182,9 @@ Windows changed-switch preflight fell from 12,541 µs to 670 µs at the median. 
 
 ## Image integration and safety boundaries
 
-`nika-os` builds this workspace with `cargo build --release --locked` in a Fedora 45 builder stage of `Containerfile` and copies only the binary to `/usr/libexec/nika/aot_tuner` (mode `0755`), with `/usr/libexec/nika/aot_tune` kept as a compatibility symlink. The default `--out-dir` is `/var/lib/aot-tune`, matching the WAL path and `nika-aotd.service`'s `StateDirectory=aot-tune` (`StateDirectoryMode=0700`). On a fresh install a missing `runtime.wal` is treated as an empty journal and initialized on first use.
+`nika-os` builds this workspace with `cargo build --release --locked` in a Fedora 45 builder stage of `Containerfile` and copies only the binary to `/usr/libexec/nika/aot_tuner` (mode `0755`), with `/usr/libexec/nika/aot_tune` kept as a compatibility symlink. The default `--out-dir` is `/var/lib/aot-tune`, matching the WAL path and `nika-aotd.service`'s `StateDirectory=aot-tune` (`StateDirectoryMode=0700`). The image build runs both names once, and the live ISO build stops if its base image lacks the tuner, `vulkaninfo` or the cgroup unit. On a fresh install a missing `runtime.wal` is treated as an empty journal and initialized on first use.
 
-`aot_tuner serve` is a stdin/stdout session server for the launcher/compositor, not a boot daemon. The unit is installed but not enabled at boot; with systemd's `StandardInput=null` it would receive EOF immediately, return `Ok(())` without output, and exit `0`. Launchers should spawn their own `serve` process with piped stdin/stdout once profiles are compiled and approved.
+`aot_tuner serve` is a stdin/stdout session server for the launcher/compositor, not a boot daemon. The unit is installed but not enabled at boot. It is skipped until `/var/lib/aot-tune` holds something, because `serve` fails without compiled plans; with them, systemd's `StandardInput=null` gives it EOF at once and it exits `0`. Launchers should spawn their own `serve` process with piped stdin/stdout once profiles are compiled and approved.
 
 Tier 3 changes (kernel builds, kernel arguments, or image variant changes) stay recommendation-only on immutable `bootc`; the tuner never performs runtime kernel builds, and `Consent::approve` refuses that tier. `src/scx.rs` keeps the `org.scx.Loader` names and mode numbers behind a mock; no live D-Bus client is wired in, so default and offline builds do not depend on `zbus`.
 

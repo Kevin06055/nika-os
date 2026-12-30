@@ -6,7 +6,7 @@ grub2:
   default: 0
   timeout: 10
   entries:
-    - name: "Install / Try Nika OS"
+    - name: "Try Nika OS"
       linux: "/images/pxeboot/vmlinuz quiet rhgb root=live:CDLABEL=Nika-OS-Live enforcing=0 rd.live.image"
       initrd: "/images/pxeboot/initrd.img"
     - name: "Nika OS (Basic Graphics)"

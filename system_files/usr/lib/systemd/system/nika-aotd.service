@@ -5,6 +5,8 @@ After=multi-user.target scx_loader.service nika-workload-cgroup.service
 Wants=scx_loader.service nika-workload-cgroup.service
 # Stays inactive cleanly until the compiled aot_tuner binary is installed.
 ConditionPathExists=/usr/libexec/nika/aot_tuner
+# serve needs compiled plans and fails without them.
+ConditionDirectoryNotEmpty=/var/lib/aot-tune
 
 [Service]
 Type=simple

@@ -29,23 +29,36 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      # TODO: ublue-os/titanoboa is intentionally consumed @main per the
-      # documented action contract (inputs: image-ref, optional iso-dest;
-      # output: steps.build.outputs.iso-dest). Pin to a commit SHA once stable.
       # TODO: upstream PR #147 (mksquashfs -e exclude list placed after -comp
       # zstd) is still open; revisit once merged so compression options apply.
       # TODO: verify the runner ships podman (titanoboa invokes sudo podman).
+      - name: Prepare environment
+        run: |
+          IMAGE="${IMAGE_REGISTRY}/${IMAGE_NAME}:${DEFAULT_TAG}"
+          echo "IMAGE=${IMAGE,,}" >> "${GITHUB_ENV}"
+
       - name: Pull container image
-        run: sudo podman pull ghcr.io/kevin06055/nika-os:latest
+        run: sudo podman pull "${IMAGE}"
+
+      # The ISO is built from the published image, not from this checkout. Run
+      # this workflow after "Build container image" has finished for the commit.
+      - name: Compare image with this commit
+        run: |
+          version="$(sudo podman image inspect --format '{{ index .Labels "org.opencontainers.image.version" }}' "${IMAGE}")"
+          built="${version##*-}"
+          if [[ -z "${built}" || "${GITHUB_SHA}" != "${built}"* ]]; then
+            echo "::warning::${IMAGE} is version '${version}', not commit ${GITHUB_SHA::7}. The ISO will contain the older image."
+          fi
 
       - name: Build live-env wrapper image
         run: |
-          sudo podman build -f iso/Containerfile -t localhost/nika-os-live:latest .
+          sudo podman build --build-arg "BASE_IMAGE=${IMAGE}" \
+            -f iso/Containerfile -t localhost/nika-os-live:latest .
           df -h
 
       - name: Build ISO
         id: build
-        uses: ublue-os/titanoboa@main
+        uses: ublue-os/titanoboa@cb43b4bd9a015fa70dd12a92668fb8d928128416 # main, keep in sync with the Justfile
         with:
           image-ref: localhost/nika-os-live:latest
 

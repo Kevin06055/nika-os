@@ -347,9 +347,28 @@ build-qcow2 $target_image=("localhost/" + image_name) $tag=default_tag: && (_bui
 [group('Build Virtal Machine Image')]
 build-raw $target_image=("localhost/" + image_name) $tag=default_tag: && (_build-bib target_image tag "raw" "disk_config/disk.toml")
 
-# Build an ISO virtual machine image
+# Build the live ISO the way build-iso.yml does (bootc-image-builder has no Bazzite installer repositories)
 [group('Build Virtal Machine Image')]
-build-iso $target_image=("localhost/" + image_name) $tag=default_tag: && (_build-bib target_image tag "iso" "disk_config/iso.toml")
+build-iso $target_image=("localhost/" + image_name) $tag=default_tag: (_rootful_load_image target_image tag)
+    #!/usr/bin/env bash
+    set -euo pipefail
+
+    # Keep in sync with build-iso.yml
+    TITANOBOA_REF="cb43b4bd9a015fa70dd12a92668fb8d928128416"
+    LIVE_IMAGE="localhost/nika-os-live:latest"
+
+    BUILDTMP=$(mktemp -p "${PWD}" -d -t _build-iso.XXXXXXXXXX)
+    trap 'sudo rm -rf "${BUILDTMP}"' EXIT
+
+    sudo podman build --build-arg "BASE_IMAGE=${target_image}:${tag}" --file iso/Containerfile --tag "${LIVE_IMAGE}" .
+
+    git clone --quiet https://github.com/ublue-os/titanoboa "${BUILDTMP}/titanoboa"
+    git -C "${BUILDTMP}/titanoboa" checkout --quiet "${TITANOBOA_REF}"
+    ISO=$(TITANOBOA_CTR_IMAGE="${LIVE_IMAGE}" TITANOBOA_OUTPUT_DIR="${BUILDTMP}/output" "${BUILDTMP}/titanoboa/main.sh")
+
+    mkdir -p output/iso
+    sudo mv -f "${ISO}" output/iso/disk.iso
+    sudo chown -R "$(id -u):$(id -g)" output/iso
 
 # Rebuild a QCOW2 virtual machine image
 [group('Build Virtal Machine Image')]
@@ -359,9 +378,9 @@ rebuild-qcow2 $target_image=("localhost/" + image_name) $tag=default_tag: && (_r
 [group('Build Virtal Machine Image')]
 rebuild-raw $target_image=("localhost/" + image_name) $tag=default_tag: && (_rebuild-bib target_image tag "raw" "disk_config/disk.toml")
 
-# Rebuild an ISO virtual machine image
+# Rebuild the image, then the live ISO
 [group('Build Virtal Machine Image')]
-rebuild-iso $target_image=("localhost/" + image_name) $tag=default_tag: && (_rebuild-bib target_image tag "iso" "disk_config/iso.toml")
+rebuild-iso $target_image=("localhost/" + image_name) $tag=default_tag: (build target_image tag) && (build-iso target_image tag)
 
 # Run a virtual machine with the specified image type and configuration
 _run-vm $target_image $tag $type $config:
@@ -370,9 +389,6 @@ _run-vm $target_image $tag $type $config:
 
     # Determine the image file based on the type
     image_file="output/${type}/disk.${type}"
-    if [[ $type == iso ]]; then
-        image_file="output/bootiso/install.iso"
-    fi
 
     # Build the image if it does not exist
     if [[ ! -f "${image_file}" ]]; then
@@ -415,7 +431,7 @@ run-vm-raw $target_image=("localhost/" + image_name) $tag=default_tag: && (_run-
 
 # Run a virtual machine from an ISO
 [group('Run Virtal Machine')]
-run-vm-iso $target_image=("localhost/" + image_name) $tag=default_tag: && (_run-vm target_image tag "iso" "disk_config/iso.toml")
+run-vm-iso $target_image=("localhost/" + image_name) $tag=default_tag: && (_run-vm target_image tag "iso" "iso/Containerfile")
 
 # Run a virtual machine using systemd-vmspawn
 [group('Run Virtal Machine')]

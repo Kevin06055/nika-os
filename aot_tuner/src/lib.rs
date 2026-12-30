@@ -18,6 +18,7 @@ pub mod profile;
 pub mod roofline;
 pub mod runtime;
 pub mod scx;
+pub mod system;
 pub mod tactic_search;
 pub mod telemetry;
 pub mod topology;

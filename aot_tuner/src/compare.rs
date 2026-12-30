@@ -1,12 +1,12 @@
-//! Scores a set of PS1 player logs and compares modes title by title.
+//! Scores a set of player logs and compares modes title by title.
 //!
 //! A title is only a label taken from the log; nothing here depends on which game
 //! it is. Runs are compared when they did the same work, and a difference counts
 //! only when repeated runs agree on it.
 
-use crate::pace::Guard;
 use crate::planner::Profile;
-use crate::telemetry::{ps1_player_log, tagged, Spike, SpikeReport};
+use crate::system::{GuestSystem, SYSTEMS};
+use crate::telemetry::{Spike, SpikeReport};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -75,11 +75,14 @@ pub struct Run {
     work: Work,
     #[serde(skip)]
     limited: bool,
+    #[serde(skip)]
+    spin_budget_ns: u64,
 }
 
 /// What must match before two runs can be compared.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct Work {
+    system: &'static str,
     title: String,
     region: String,
     frames: u64,
@@ -98,6 +101,7 @@ pub struct Cell {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Workload {
+    pub system: &'static str,
     pub title: String,
     pub region: String,
     pub frames: u64,
@@ -116,6 +120,8 @@ pub enum Trend {
     SuspectedRegression,
     Improvement,
     SuspectedImprovement,
+    /// Later by no more than the spin a guard took away, which is its price.
+    GuardCost,
     Noise,
     TooFewRuns,
     /// Reported without a better or worse direction.
@@ -133,6 +139,7 @@ pub struct Delta {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Comparison {
+    pub system: &'static str,
     pub title: String,
     pub cell: String,
     pub against: String,
@@ -190,14 +197,6 @@ fn mode_name(mode: Profile) -> &'static str {
         Profile::Battery => "battery",
         Profile::Balanced => "balanced",
         Profile::Performance => "performance",
-    }
-}
-
-fn guard_name(guard: Guard) -> &'static str {
-    match guard {
-        Guard::Clear => "clear",
-        Guard::Downgrade => "downgrade",
-        Guard::Yield => "yield",
     }
 }
 
@@ -259,15 +258,15 @@ fn failures(report: &SpikeReport) -> Vec<Failure> {
     found
 }
 
-fn score(log: &str, text: &str) -> Result<Run, Ignored> {
-    let report = ps1_player_log(text).ok_or(Ignored::NoTelemetry)?;
+fn score(systems: &[&dyn GuestSystem], log: &str, text: &str) -> Result<Run, Ignored> {
+    let (system, guest) = systems
+        .iter()
+        .find_map(|system| Some((system.name(), system.parse(text)?)))
+        .ok_or(Ignored::NoTelemetry)?;
+    let report = guest.report;
     if !report.paced {
         return Err(Ignored::Unpaced);
     }
-    let player = tagged(text, "[NIKA-PS1-PLAYER]");
-    let number = |key: &str| player.get(key).and_then(|value| value.parse().ok());
-    let frames_run: u64 = number("frames").unwrap_or(0);
-    let drawn = number("gpu_prim").unwrap_or(0) + number("mdec").unwrap_or(0);
     let budget = report.frame_budget_ns.unwrap_or(0);
     let failures = failures(&report);
 
@@ -318,10 +317,7 @@ fn score(log: &str, text: &str) -> Result<Run, Ignored> {
         metrics.extend(slices.p99_ns.map(|p99| ("slice_p99_ns", p99)));
     }
     metrics.insert("realtime_permille", realtime);
-    if let Some(stretched) = tagged(text, "[NIKA-PS1-AUDIO]")
-        .get("stretched_periods")
-        .and_then(|value| value.parse().ok())
-    {
+    if let Some(stretched) = guest.stretched_audio_periods {
         metrics.insert("stretched_audio_periods", stretched);
     }
     let mut cell = "unknown".to_owned();
@@ -329,7 +325,7 @@ fn score(log: &str, text: &str) -> Result<Run, Ignored> {
         cell = format!(
             "{}/{}",
             pacing.power_mode.map_or("default", mode_name),
-            guard_name(pacing.guard)
+            pacing.guard.name()
         );
         metrics.insert(
             "spin_per_frame_ns",
@@ -337,20 +333,9 @@ fn score(log: &str, text: &str) -> Result<Run, Ignored> {
                 + pacing.present_spin_per_frame_ns.unwrap_or(0),
         );
     }
-    let title = tagged(text, "[NIKA-DISC-RESOLVER]")
-        .get("slug")
-        .map_or("untitled", |slug| slug)
-        .to_owned();
-    let region = text
-        .lines()
-        .filter(|line| line.contains("[NIKA-PS1-PLAYER]"))
-        .find_map(|line| line.split_once(" region="))
-        .and_then(|(_, rest)| rest.split_whitespace().next())
-        .unwrap_or("unknown")
-        .to_owned();
     Ok(Run {
         log: log.to_owned(),
-        title: title.clone(),
+        title: guest.title.clone(),
         cell,
         scores: Scores {
             cadence,
@@ -364,15 +349,20 @@ fn score(log: &str, text: &str) -> Result<Run, Ignored> {
         failures,
         metrics,
         work: Work {
-            title,
-            region,
-            frames: frames_run,
-            retired: number("retired").unwrap_or(0),
-            // One primitive or video block in ten frames is still a blank screen.
-            blank: drawn.saturating_mul(10) < frames_run.max(1),
+            system,
+            title: guest.title,
+            region: guest.region,
+            frames: guest.frames,
+            retired: guest.instructions,
+            // Less than one drawing step in ten frames is still a blank screen.
+            blank: guest.drawn.saturating_mul(10) < guest.frames.max(1),
             budget_ns: budget,
         },
         limited: report.verdict(Spike::SliceOverrun) == Some(true) || realtime < REAL_TIME_PERMILLE,
+        spin_budget_ns: report
+            .pacing
+            .as_ref()
+            .map_or(0, |pacing| u64::from(pacing.spin_budget_us) * 1_000),
     })
 }
 
@@ -409,7 +399,15 @@ fn trend(better: Better, material: u64, baseline: &[u64], candidate: &[u64]) -> 
     }
 }
 
-fn deltas(baseline: &[&Run], candidate: &[&Run], budget_ns: u64) -> Vec<Delta> {
+/// Spin is what makes a wake-up precise. A guard that removes some may cost that
+/// much lateness and no more; the bound comes from the policy, not from a capture.
+fn guard_cost(metric: &str, delta: i64, baseline: &[&Run], candidate: &[&Run]) -> bool {
+    let budget = |runs: &[&Run]| runs.first().map_or(0, |run| run.spin_budget_ns);
+    let removed = budget(baseline).saturating_sub(budget(candidate));
+    matches!(metric, "p50_error_ns" | "p99_ns") && delta <= removed as i64
+}
+
+fn deltas(baseline: &[&Run], candidate: &[&Run], budget_ns: u64, guarded: bool) -> Vec<Delta> {
     METRICS
         .iter()
         .filter_map(|&(metric, better, material)| {
@@ -427,12 +425,21 @@ fn deltas(baseline: &[&Run], candidate: &[&Run], budget_ns: u64) -> Vec<Delta> {
                 Material::Permille(limit) => limit,
             };
             let (from, to) = (median(&before), median(&after));
+            let delta = to as i64 - from as i64;
+            let trend = match trend(better, material, &before, &after) {
+                Trend::Regression | Trend::SuspectedRegression
+                    if guarded && guard_cost(metric, delta, baseline, candidate) =>
+                {
+                    Trend::GuardCost
+                }
+                trend => trend,
+            };
             Some(Delta {
                 metric,
                 baseline: from,
                 candidate: to,
-                delta: to as i64 - from as i64,
-                trend: trend(better, material, &before, &after),
+                delta,
+                trend,
             })
         })
         .collect()
@@ -440,13 +447,17 @@ fn deltas(baseline: &[&Run], candidate: &[&Run], budget_ns: u64) -> Vec<Delta> {
 
 /// Takes `(name, text)` pairs. The result does not depend on their order.
 pub fn compare(logs: &[(String, String)]) -> Summary {
+    compare_with(SYSTEMS, logs)
+}
+
+pub fn compare_with(systems: &[&dyn GuestSystem], logs: &[(String, String)]) -> Summary {
     let mut logs: Vec<_> = logs.iter().collect();
     logs.sort();
     let baseline = mode_name(Profile::default());
     let mut runs = Vec::new();
     let mut ignored = Vec::new();
     for (name, text) in logs {
-        match score(name, text) {
+        match score(systems, name, text) {
             Ok(run) => runs.push(run),
             Err(reason) => ignored.push((name.clone(), reason)),
         }
@@ -472,11 +483,13 @@ pub fn compare(logs: &[(String, String)]) -> Summary {
                 _ => format!("{baseline}/clear"),
             };
             if let Some(base) = cells.get(against.as_str()).filter(|_| cell != against) {
+                let guarded = !cell.ends_with("/clear");
                 comparisons.push(Comparison {
+                    system: work.system,
                     title: work.title.clone(),
                     cell: cell.to_owned(),
                     against,
-                    deltas: deltas(base, candidate, work.budget_ns),
+                    deltas: deltas(base, candidate, work.budget_ns, guarded),
                 });
             }
         }
@@ -507,6 +520,7 @@ pub fn compare(logs: &[(String, String)]) -> Summary {
             })
             .collect();
         workloads.push(Workload {
+            system: work.system,
             title: work.title.clone(),
             region: work.region.clone(),
             frames: work.frames,
@@ -528,7 +542,7 @@ pub fn compare(logs: &[(String, String)]) -> Summary {
     let mut titles: Vec<_> = workloads
         .iter()
         .filter(|workload| !workload.blank)
-        .map(|workload| workload.title.as_str())
+        .map(|workload| (workload.system, workload.title.as_str()))
         .collect();
     titles.dedup();
     let found = |trend: Trend| {
