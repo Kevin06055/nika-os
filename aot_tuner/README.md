@@ -53,9 +53,23 @@ Fingerprint schema 2 binds three things:
 | `full_hash` | `h_hw` plus kernel and driver versions | Plan validity |
 | platform | CPU models without microcode, memory to the GiB, board | Journal records |
 
-Each Vulkan device gets a memory class: `uma_shared` (integrated or CPU), `discrete_rebar` (host-visible device-local memory covers at least 90% of video memory) or `discrete_split`. A report without memory data leaves a discrete device unclassified. The Vulkan section has its own `graphics_hash` and stays out of the hashes above, because it depends on the loader, the drivers and the user running the probe. Device and driver UUIDs are not read.
+Each Vulkan device gets a memory class: `uma_shared` (integrated or CPU), `discrete_rebar` (one host-visible device-local heap covers at least 90% of all device-local memory) or `discrete_split`. A report without memory data leaves a discrete device unclassified. The Vulkan section has its own `graphics_hash` and stays out of the hashes above, because it depends on the loader, the drivers and the user running the probe. Device and driver UUIDs are not read.
 
 A GPU mode switch that removes a device from the PCI bus changes `h_hw`, so each mode needs its own calibrated and approved plans. The journal is unaffected.
+
+### Presentation metadata
+
+`discover` also prints a `presentation` section from the same report: watched present, swapchain and latency extensions and features, surface present modes and image counts, and whether the low-latency or Gamescope WSI layer is listed. Every value is `reported_unverified`, and none of it is hashed. Surface data appears only when the probe runs inside a display session. A listed layer is installed, not enabled.
+
+### `vulkaninfo` in the image
+
+Neither `Containerfile` nor `build_files/build.sh` installs `vulkan-tools`, so `/usr/bin/vulkaninfo` comes from the Bazzite base image or not at all. Bazzite's `build_files/bazzite/07-install-packages.sh` on its `main` branch installs `vulkan-tools`. The built `bazzite-nvidia-open:stable` image has not been inspected. To check it:
+
+~~~text
+podman run --rm ghcr.io/ublue-os/bazzite-nvidia-open:stable rpm -qf /usr/bin/vulkaninfo
+~~~
+
+Without the tool, the probe reports `missing` and nothing else changes.
 
 ## Reboots
 

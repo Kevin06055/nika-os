@@ -11,6 +11,7 @@ pub mod hw;
 pub mod kernel;
 pub mod planner;
 pub mod power;
+pub mod presentation;
 pub mod profile;
 pub mod roofline;
 pub mod runtime;

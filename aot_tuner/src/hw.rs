@@ -134,7 +134,10 @@ impl Block {
                     .iter()
                     .filter(|heap| heap.device_local)
                     .map(|heap| heap.bytes)
-                    .max()?;
+                    .fold(0, u64::saturating_add);
+                if video == 0 {
+                    return None;
+                }
                 let mapped = self
                     .types
                     .iter()
@@ -274,6 +277,16 @@ pub enum ProbeFailure {
     TimedOut,
 }
 
+impl From<ProbeFailure> for ProbeStatus {
+    fn from(failure: ProbeFailure) -> Self {
+        match failure {
+            ProbeFailure::Missing => Self::Missing,
+            ProbeFailure::Failed => Self::Failed,
+            ProbeFailure::TimedOut => Self::TimedOut,
+        }
+    }
+}
+
 /// Source of a `vulkaninfo` report.
 pub trait VulkanProbe {
     fn report(&self) -> Result<String, ProbeFailure>;
@@ -393,17 +406,19 @@ impl Graphics {
     }
 
     pub fn probe(probe: &dyn VulkanProbe) -> Self {
-        let status = match probe.report() {
+        Self::from_report(&probe.report())
+    }
+
+    pub fn from_report(report: &Result<String, ProbeFailure>) -> Self {
+        let status = match report {
             Ok(report) => {
-                let devices = parse_vulkaninfo(&report);
+                let devices = parse_vulkaninfo(report);
                 if !devices.is_empty() {
                     return Self::new(ProbeStatus::Probed, devices);
                 }
                 ProbeStatus::Unparsed
             }
-            Err(ProbeFailure::Missing) => ProbeStatus::Missing,
-            Err(ProbeFailure::Failed) => ProbeStatus::Failed,
-            Err(ProbeFailure::TimedOut) => ProbeStatus::TimedOut,
+            Err(failure) => (*failure).into(),
         };
         Self::new(status, Vec::new())
     }

@@ -1,0 +1,102 @@
+VK_LAYER_NV_optimus (NVIDIA Optimus layer) Vulkan version 1.4.357, layer version 1:
+VK_LAYER_NV_present (NVIDIA Presentation Layer) Vulkan version 1.4.357, layer version 1:
+VK_LAYER_ROCKSTAR_GAMES_social_club (Rockstar Games Social Club Layer) Vulkan version 1.0.70, layer version 1:
+VK_LAYER_VALVE_steam_fossilize (Steam Pipeline Caching Layer) Vulkan version 1.4.303, layer version 1:
+VK_LAYER_VALVE_steam_overlay (Steam Overlay Layer) Vulkan version 1.3.207, layer version 1:
+Presentable Surfaces:
+GPU id : 0 (Intel(R) RaptorLake-S Mobile Graphics Controller) [VK_KHR_win32_surface]:
+	Surface type = VK_KHR_win32_surface
+	Present Modes: count = 2
+		PRESENT_MODE_IMMEDIATE_KHR
+		PRESENT_MODE_FIFO_KHR
+	VkSurfaceCapabilitiesKHR:
+		minImageCount = 2
+		maxImageCount = 64
+	VK_EXT_surface_maintenance1:
+			minImageCount = 2
+			maxImageCount = 64
+					PRESENT_MODE_IMMEDIATE_KHR
+			minImageCount = 2
+			maxImageCount = 64
+					PRESENT_MODE_FIFO_KHR
+GPU id : 1 (NVIDIA GeForce RTX 4080 Laptop GPU) [VK_KHR_win32_surface]:
+	Surface type = VK_KHR_win32_surface
+	Present Modes: count = 5
+		PRESENT_MODE_FIFO_KHR
+		PRESENT_MODE_FIFO_RELAXED_KHR
+		PRESENT_MODE_MAILBOX_KHR
+		PRESENT_MODE_IMMEDIATE_KHR
+		PRESENT_MODE_FIFO_LATEST_READY_KHR
+	VkSurfaceCapabilitiesKHR:
+		minImageCount = 2
+		maxImageCount = 8
+	VkSurfaceCapabilitiesPresentId2KHR:
+		presentId2Supported = true
+	VkSurfaceCapabilitiesPresentWait2KHR:
+		presentWait2Supported = true
+	VK_EXT_surface_maintenance1:
+			minImageCount = 2
+			maxImageCount = 8
+					PRESENT_MODE_FIFO_KHR
+					PRESENT_MODE_IMMEDIATE_KHR
+					PRESENT_MODE_MAILBOX_KHR
+			minImageCount = 2
+			maxImageCount = 8
+					PRESENT_MODE_FIFO_RELAXED_KHR
+			minImageCount = 2
+			maxImageCount = 8
+					PRESENT_MODE_MAILBOX_KHR
+					PRESENT_MODE_FIFO_KHR
+			minImageCount = 2
+			maxImageCount = 8
+					PRESENT_MODE_IMMEDIATE_KHR
+					PRESENT_MODE_FIFO_KHR
+			minImageCount = 2
+			maxImageCount = 8
+					PRESENT_MODE_FIFO_LATEST_READY_KHR
+GPU id : 2 (Intel(R) RaptorLake-S Mobile Graphics Controller) [VK_KHR_win32_surface]:
+	Surface type = VK_KHR_win32_surface
+	Present Modes: count = 2
+		PRESENT_MODE_IMMEDIATE_KHR
+		PRESENT_MODE_FIFO_KHR
+	VkSurfaceCapabilitiesKHR:
+		minImageCount = 2
+		maxImageCount = 64
+	VK_EXT_surface_maintenance1:
+			minImageCount = 2
+			maxImageCount = 64
+					PRESENT_MODE_IMMEDIATE_KHR
+			minImageCount = 2
+			maxImageCount = 64
+					PRESENT_MODE_FIFO_KHR
+Device Properties and Extensions:
+GPU0:
+	vendorID          = 0x8086
+	deviceID          = 0xa788
+	deviceType        = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+Device Extensions: count = 148
+	VK_KHR_swapchain                            : extension revision 70
+GPU1:
+	vendorID          = 0x10de
+	deviceID          = 0x27e0
+	deviceType        = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+Device Extensions: count = 292
+	VK_EXT_swapchain_maintenance1                 : extension revision 1
+	VK_KHR_present_id                             : extension revision 1
+	VK_KHR_present_id2                            : extension revision 1
+	VK_KHR_present_wait                           : extension revision 1
+	VK_KHR_present_wait2                          : extension revision 1
+	VK_KHR_swapchain                              : extension revision 70
+	VK_KHR_swapchain_maintenance1                 : extension revision 1
+	VK_NV_low_latency2                            : extension revision 3
+	presentId2 = true
+	presentId = true
+	presentWait2 = true
+	presentWait = true
+	swapchainMaintenance1 = true
+GPU2:
+	vendorID          = 0x8086
+	deviceID          = 0xa788
+	deviceType        = PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU
+Device Extensions: count = 148
+	VK_KHR_swapchain                            : extension revision 70

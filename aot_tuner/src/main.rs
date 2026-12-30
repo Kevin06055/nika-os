@@ -4,7 +4,8 @@ mod profile_cli;
 
 use aot_tuner::capability::{Capability, Registry};
 use aot_tuner::fingerprint::{canonical_bytes, Evidence, Fingerprint};
-use aot_tuner::hw::{pci_gpus, Graphics, ReportFile, VulkanInfo};
+use aot_tuner::hw::{pci_gpus, Graphics, ReportFile, VulkanInfo, VulkanProbe};
+use aot_tuner::presentation::Presentation;
 use aot_tuner::planner::{Action, ActionNode, Plan, Profile};
 use aot_tuner::topology::Sysfs;
 use serde_json::json;
@@ -90,11 +91,21 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
             ..Evidence::default()
         },
     };
-    let graphics = match vulkan {
-        Some(report) => Graphics::probe(&ReportFile(report)),
-        None if live => Graphics::probe(&VulkanInfo::system()),
-        None => Graphics::not_run(),
+    // One run of the tool feeds both views.
+    let probed = match vulkan {
+        Some(report) => Some(ReportFile(report).report()),
+        None if live => Some(VulkanInfo::system().report()),
+        None => None,
     };
+    let (graphics, presentation) = probed.map_or_else(
+        || (Graphics::not_run(), Presentation::not_run()),
+        |report| {
+            (
+                Graphics::from_report(&report),
+                Presentation::from_report(&report),
+            )
+        },
+    );
     let kernel = evidence.software.kernel;
     let fingerprint = Fingerprint::new(evidence);
     let hashes = fingerprint.hashes()?;
@@ -107,6 +118,7 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         "legacy_h_hw": hashes.legacy.h_hw.to_string(),
         "graphics_hash": graphics.hash()?.to_string(),
         "graphics": graphics,
+        "presentation": presentation,
         "capabilities": discovery.registry.records().collect::<Vec<_>>(),
         "topology": discovery.topology.ok(),
     });

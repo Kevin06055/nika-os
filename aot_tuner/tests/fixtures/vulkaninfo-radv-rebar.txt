@@ -1,0 +1,41 @@
+# SYNTHETIC: RADV discrete card with the whole 16 GiB mapped.
+# Not captured from hardware.
+
+GPU0:
+VkPhysicalDeviceProperties:
+	apiVersion        = 1.4.318 (4211006)
+	driverVersion     = 26.3.3 (109064195)
+	vendorID          = 0x1002
+	deviceID          = 0x73bf
+	deviceType        = PHYSICAL_DEVICE_TYPE_DISCRETE_GPU
+	pipelineCacheUUID = 00000001-0000-4000-8000-000000000000
+VkPhysicalDeviceVulkan12Properties:
+	driverID   = DRIVER_ID_MESA_RADV
+	driverName = radv
+	driverInfo = Mesa 26.3.3
+VkPhysicalDeviceMemoryProperties:
+memoryHeaps: count = 2
+	memoryHeaps[0]:
+		size   = 17179869184 (0x400000000)
+		flags:
+			None
+	memoryHeaps[1]:
+		size   = 17179869184 (0x400000000)
+		flags:
+			MEMORY_HEAP_DEVICE_LOCAL_BIT
+memoryTypes: count = 3
+	memoryTypes[0]:
+		heapIndex     = 1
+		propertyFlags:
+			MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+	memoryTypes[1]:
+		heapIndex     = 0
+		propertyFlags:
+			MEMORY_PROPERTY_HOST_VISIBLE_BIT
+			MEMORY_PROPERTY_HOST_COHERENT_BIT
+	memoryTypes[2]:
+		heapIndex     = 1
+		propertyFlags:
+			MEMORY_PROPERTY_DEVICE_LOCAL_BIT
+			MEMORY_PROPERTY_HOST_VISIBLE_BIT
+			MEMORY_PROPERTY_HOST_COHERENT_BIT

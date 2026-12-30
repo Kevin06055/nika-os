@@ -1,0 +1,32 @@
+# SYNTHETIC: Linux layer, surface and extension lines in vulkaninfo's layout.
+# Not captured from hardware.
+
+Instance Layers: count = 2
+--------------------------
+VK_LAYER_KORTHOS_low_latency       Input latency reduction layer   1.3.0    version 3
+VK_LAYER_MESA_device_select        Linux device selection layer    1.4.303  version 1
+
+Presentable Surfaces:
+=====================
+GPU id : 0 (AMD Radeon (RADV NAVI21)) [VK_KHR_wayland_surface]:
+	Surface type = VK_KHR_wayland_surface
+	Present Modes: count = 2
+		PRESENT_MODE_FIFO_KHR
+		PRESENT_MODE_MAILBOX_KHR
+	VkSurfaceCapabilitiesKHR:
+		minImageCount = 4
+		maxImageCount = 0
+	VkSurfaceCapabilitiesPresentWait2KHR:
+		presentWait2Supported = false
+
+Device Properties and Extensions:
+=================================
+GPU0:
+	vendorID          = 0x1002
+	deviceID          = 0x73bf
+Device Extensions: count = 3
+	VK_AMD_anti_lag                  : extension revision 1
+	VK_KHR_present_wait2             : extension revision 1
+	VK_KHR_swapchain                 : extension revision 70
+VkPhysicalDeviceAntiLagFeaturesAMD:
+	antiLag = true
