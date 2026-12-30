@@ -4,6 +4,7 @@ use aot_tuner::calibration::{Calibration, Metrics, Source};
 use aot_tuner::fastplan::PreparedSwitch;
 use aot_tuner::fingerprint::{Evidence, Fingerprint, FingerprintHashes, Hash};
 use aot_tuner::kernel::{FsBackend, Skip, Target, Value};
+use aot_tuner::pace::Guard;
 use aot_tuner::planner::Profile;
 use aot_tuner::profile::{compile, Artifact, Snapshot, Workload};
 use aot_tuner::runtime::{Cause, Error, Report, Runtime};
@@ -131,6 +132,11 @@ fn a_power_daemon_keeps_its_controls_and_is_recorded() {
         let report = apply(&mut runtime, &mut backend, &artifact);
 
         assert_eq!(report.state, State::Contested, "{comm}");
+        assert_eq!(report.pacing_guard, Guard::Downgrade);
+        assert_eq!(
+            serde_json::to_value(&report).unwrap()["pacing_guard"],
+            "downgrade"
+        );
         assert!(report.partial);
         assert_eq!(cause_of(&report, is_cpu), Some(&Cause::Daemon(comm.into())));
         assert_eq!(read(temp.path(), GOVERNOR), "powersave");
@@ -155,6 +161,11 @@ fn nvidia_powerd_contests_only_the_nvidia_gpu() {
         Some(&Cause::Daemon("nvidia-powerd".into()))
     );
     assert_eq!(cause_of(&report, is_cpu), None);
+    assert_eq!(report.pacing_guard, Guard::Clear);
+    assert!(serde_json::to_value(&report)
+        .unwrap()
+        .get("pacing_guard")
+        .is_none());
     assert_eq!(read(temp.path(), GOVERNOR), "performance");
 }
 
@@ -174,6 +185,7 @@ fn governor_drift_is_released_and_stays_yielded_until_a_reviewed_apply() {
     assert_eq!(report.state, State::Contested);
     let entry = report.contested.iter().find(|e| is_cpu(e.target)).unwrap();
     assert_eq!(entry.cause, Cause::Drift);
+    assert_eq!(report.pacing_guard, Guard::Yield);
     assert_eq!(entry.observed, Some(Value::single("schedutil")));
     assert_eq!(read(temp.path(), GOVERNOR), "schedutil");
 

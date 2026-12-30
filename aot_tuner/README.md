@@ -31,6 +31,37 @@ A fixture is a JSON object with the same typed fields as `calibration.json`’s 
 
 Only one component may limit the frame rate. `launch-profile --limiter <none|nika-pace|gamescope|driver-low-latency>` records it, and `nika_pace` waits only when it is the owner. Battery never spins. Balanced and performance spin for the last 250 and 700 µs and cap each sleep at 4 and 2 ms. These windows are starting values that have not been measured on target hardware.
 
+### The `nika_pace` contract
+
+`src/pace.rs` decides whether `nika_pace` may wait for frames. `launch-profile --present-path <ps1-host|vulkan-host>` adds the result to the record as `nika_pace`; without it the record is unchanged.
+
+| Path | Limiter | `nika_pace` |
+| --- | --- | --- |
+| `ps1-host` | Always the player (`guest_runtime`); any `--limiter` is refused | Observes |
+| `vulkan-host` | `nika-pace` | Waits within the mode's budget |
+| `vulkan-host` | `gamescope`, `driver-low-latency` or `none` | Observes |
+
+The PS1 player blits through X11 or GDI and runs its own guest and presenter clocks. Each of those spins for a fixed 700 µs in every power mode, so the battery rule of no spinning does not reach the PS1 player until its source changes.
+
+On Vulkan, `nika_pace` waits on the clock alone until its own presenter hands over a surface that has completed a present wait. The `presentation` section of `discover`, or a saved report, never counts as that. `--vulkan-report` supplies the memory class, which picks shared, direct or staged uploads; an unknown class uses staging. State keyed to `graphics_hash` also carries `device_hash`, which leaves the memory class out. That separates a reclassified device, such as a partial aperture moving to `discrete_split`, from a new device or driver.
+
+Switch reports carry `pacing_guard` when CPU power controls are contested. `downgrade` (a power daemon is running) caps the budget at balanced. `yield` (the value changed behind the tuner) stops spinning until a reviewed `apply`. The sleep bound stays in both cases. The launcher passes the guard on, because the journal is readable only by root.
+
+### Spikes
+
+`aot_tuner pace-report --ps1-log <file>` reads the summary that the PS1 player prints on exit. `--verify-telemetry` on the player adds the frame budget and variance.
+
+| Spike | Rule |
+| --- | --- |
+| `frame_delta` | Root mean square change between frames exceeds one frame |
+| `frame_outlier` | 99th percentile above 1.5 frames, or any frame above 6 |
+| `slice_overrun` | At least 1% of guest slices exceed one frame |
+| `audio_underrun` | Any source or device underrun |
+
+The frame limits come from the player's own verification check. What cannot be judged is listed in `unmeasured`. The player publishes no slice timing, so `slice_overrun` is always there for now. `telemetry::Recorder` takes live samples from the guest, presenter and audio threads for when a host sends them.
+
+`pace::suppress` answers a spike with one step that only lowers the budget. An overrun or underrun halves the spin. A late frame whose work fit halves the sleep bound, down to 1 ms. Without slice or audio data it changes nothing.
+
 `MesaCache` builds Mesa shader-cache environments that cannot combine a size cap, or the read-only Fossilize overlay, with single-file mode. Nothing sets these variables by default.
 
 ## Workload cgroup

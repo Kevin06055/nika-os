@@ -1,6 +1,7 @@
 use crate::calibration::{Calibration, Source, Thresholds};
 use crate::fingerprint::{FingerprintHashes, Hash};
 use crate::kernel::{format_cpus, Backend, Disk, Driver, FsBackend, Reading, Skip, Target, Value};
+use crate::pace::Contract;
 use crate::planner::Profile;
 use crate::power::{self, LimiterOwner, Pacing, Scheduler};
 use crate::topology::{CoreType, Topology};
@@ -185,6 +186,7 @@ impl Artifact {
                 name: policy.scheduler,
                 mode: policy.scx_mode as u32,
             },
+            nika_pace: None,
         }
     }
 }
@@ -205,6 +207,9 @@ pub struct LauncherProfile<'a> {
     pub pacing: Pacing,
     pub hugepages: Hugepages,
     pub scheduler: SchedulerChoice,
+    /// Present only when the launcher names a presentation path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nika_pace: Option<Contract>,
 }
 
 #[derive(Debug, Serialize)]

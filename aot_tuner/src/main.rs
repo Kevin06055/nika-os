@@ -21,14 +21,17 @@ const USAGE: &str = "Usage:
   aot_tuner plan --profile NAME [--workload NAME] [--out-dir DIR] [--sysroot DIR]
   aot_tuner <apply|approve-profile> (--plan FILE | --profile NAME) --approve-plan HASH [--dry-run]
   aot_tuner <switch-profile|launch-profile> (--plan FILE | --profile NAME) [--workload NAME] [--out-dir DIR] [--sysroot DIR]
-  aot_tuner launch-profile ... [--limiter NAME]
+  aot_tuner launch-profile ... [--limiter NAME] [--present-path NAME [--vulkan-report FILE]]
   aot_tuner serve [--workload NAME] [--out-dir DIR] [--sysroot DIR]
   aot_tuner <revert|recover> [--sysroot DIR] [--evidence FILE]
   aot_tuner provision-cgroup [--sysroot DIR]
+  aot_tuner pace-report --ps1-log FILE
   Profiles: performance, balanced, battery
   Workloads: general, nika-interactive, nika-relinked
-  Limiters: none, nika-pace, gamescope, driver-low-latency";
+  Limiters: none, nika-pace, gamescope, driver-low-latency
+  Presentation paths: ps1-host, vulkan-host";
 const MAX_INPUT_BYTES: u64 = 256 * 1024;
+const MAX_LOG_BYTES: u64 = 16 * 1024 * 1024;
 
 fn main() -> ExitCode {
     match run() {
@@ -57,6 +60,9 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     ) = command.to_str()
     {
         return profile_cli::run(command, args);
+    }
+    if command == "pace-report" {
+        return pace_report(args);
     }
     let dry_run = match command.to_str() {
         Some("discover") => false,
@@ -139,6 +145,30 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut stdout = io::stdout().lock();
     stdout.write_all(&canonical_bytes(&report)?)?;
+    stdout.write_all(b"\n")?;
+    Ok(())
+}
+
+/// Reads one log and writes nothing, so it needs no fixture root or privileges.
+fn pace_report(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (Some(flag), Some(file), None) = (args.next(), args.next(), args.next()) else {
+        return Err(USAGE.into());
+    };
+    if flag != "--ps1-log" {
+        return Err(USAGE.into());
+    }
+    let log = File::open(file)?;
+    if log.metadata()?.len() > MAX_LOG_BYTES {
+        return Err("The player log is too large.".into());
+    }
+    let mut bytes = Vec::new();
+    log.take(MAX_LOG_BYTES).read_to_end(&mut bytes)?;
+    let report = aot_tuner::telemetry::ps1_player_log(&String::from_utf8_lossy(&bytes))
+        .ok_or("No PS1 player telemetry in this file.")?;
+    let mut stdout = io::stdout().lock();
+    serde_json::to_writer_pretty(&mut stdout, &report)?;
     stdout.write_all(b"\n")?;
     Ok(())
 }

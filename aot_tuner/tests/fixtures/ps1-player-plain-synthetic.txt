@@ -1,0 +1,5 @@
+# SYNTHETIC: written from the PS1 player's format strings at Nika ff49d60.
+# Not captured from a run.
+[NIKA-PS1-PLAYER] backend=x11 region=PAL discs=1 pace=50Hz
+[NIKA-PS1-PRESENT] intervals=500 min_ms=15.9 avg_ms=16.69 max_ms=22.0 p99_ms=20.4 jitter_ms=1.2 avg_frame_ms=16.69 avg_fps=59.9 p99_frame_ms=20.4 fps_1pct_low=30.1 fps_0_1pct_low=22.4 jitter_avg_ms=0.8 jitter_max_ms=21.5 audio_latency_ms=45.2 guest_realtime_ratio=0.998 repeated=2 missed=0
+[NIKA-PS1-AUDIO] backend=disabled underruns=0 overflows=0 dropped_frames=0 device_underruns=0 device_errors=0 queued_frames=1985 peak_queued_frames=2400 backpressure_waits=0 stretched_periods=3 trimmed_frames=0 audio_latency_ms=45.2 correction_ppm=120

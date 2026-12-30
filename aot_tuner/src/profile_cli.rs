@@ -2,7 +2,9 @@ use crate::{normalized_evidence, read_bounded, USAGE};
 use aot_tuner::calibration::{self, Calibration, Source};
 use aot_tuner::fastplan::{self, PreparedSwitch, MAX_FASTPLAN_BYTES};
 use aot_tuner::fingerprint::{Fingerprint, FingerprintHashes, Hash};
+use aot_tuner::hw::{Graphics, ProbeStatus, ReportFile, VulkanProbe};
 use aot_tuner::kernel::FsBackend;
+use aot_tuner::pace::{Contract, Guard, PresentPath, Request};
 use aot_tuner::planner::Profile;
 use aot_tuner::power::LimiterOwner;
 use aot_tuner::profile::{Artifact, Snapshot, Workload};
@@ -26,6 +28,7 @@ struct Options {
     selected: Option<Profile>,
     workload: Workload,
     limiter: LimiterOwner,
+    present_path: Option<PresentPath>,
     calibrate: bool,
     fast: bool,
     dry: bool,
@@ -70,6 +73,8 @@ impl Options {
                     Some("--plan"),
                 ) => "plan",
                 ("launch-profile", Some("--limiter")) => "limiter",
+                ("launch-profile", Some("--present-path")) => "present-path",
+                ("launch-profile", Some("--vulkan-report")) => "vulkan-report",
                 ("apply" | "switch-profile" | "approve-profile", Some("--approve-plan")) => {
                     "approval"
                 }
@@ -107,11 +112,23 @@ impl Options {
             })
             .transpose()?
             .unwrap_or_default();
+        let present_path = values
+            .get("present-path")
+            .map(|name| {
+                name.to_str()
+                    .and_then(PresentPath::from_name)
+                    .ok_or("Unknown presentation path.")
+            })
+            .transpose()?;
+        if present_path.is_none() && values.contains_key("vulkan-report") {
+            return Err(USAGE.into());
+        }
         Ok(Self {
             values,
             selected,
             workload,
             limiter,
+            present_path,
             calibrate,
             fast,
             dry,
@@ -158,6 +175,33 @@ impl Options {
             (None, Some(profile)) => Ok(self.stored(profile, hashes)),
             _ => Err(USAGE.into()),
         }
+    }
+
+    /// Contention is not known here: the journal belongs to root. A launcher
+    /// takes `pacing_guard` from the switch reports it receives.
+    fn contract(&self, mode: Profile) -> CliResult<Option<Contract>> {
+        let Some(path) = self.present_path else {
+            return Ok(None);
+        };
+        let graphics = self
+            .path("vulkan-report")
+            .map(|file| {
+                let graphics = Graphics::from_report(&ReportFile(file.into()).report());
+                if graphics.status == ProbeStatus::Probed {
+                    Ok(graphics)
+                } else {
+                    Err("No Vulkan device in the supplied report.")
+                }
+            })
+            .transpose()?;
+        Ok(Some(Contract::new(&Request {
+            path,
+            mode,
+            limiter: self.limiter,
+            guard: Guard::Clear,
+            graphics: graphics.as_ref(),
+            surface: None,
+        })?))
     }
 
     fn check_scope(&self, artifact: &Artifact) -> CliResult<()> {
@@ -236,7 +280,12 @@ pub(crate) fn run(command: &str, args: impl Iterator<Item = OsString>) -> CliRes
             options.check_scope(artifact)?;
             Runtime::check_source(&backend, artifact)?;
             if command == "launch-profile" {
-                return write_json(&artifact.launcher_profile(options.limiter));
+                let mut record = artifact.launcher_profile(options.limiter);
+                if let Some(contract) = options.contract(artifact.plan.profile)? {
+                    record.pacing = contract.pacing;
+                    record.nika_pace = Some(contract);
+                }
+                return write_json(&record);
             }
             let approval = options
                 .values

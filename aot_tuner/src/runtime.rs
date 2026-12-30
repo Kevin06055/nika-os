@@ -2,6 +2,7 @@ use crate::boot::Boot;
 use crate::fastplan::PreparedSwitch;
 use crate::fingerprint::{FingerprintHashes, Hash};
 use crate::kernel::{Backend, FsBackend, Skip, Target, Value};
+use crate::pace::Guard;
 use crate::planner::Profile;
 use crate::profile::{Artifact, CompileSkip, Step};
 use crate::transaction::{CrashPoint, Fault, State};
@@ -88,6 +89,9 @@ pub struct Report {
     pub partial: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub contested: Vec<Contention>,
+    /// What the contention above costs `nika_pace`.
+    #[serde(skip_serializing_if = "Guard::is_clear")]
+    pub pacing_guard: Guard,
     /// Controls whose ownership was reset to this boot's values.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rebaselined: Vec<Target>,
@@ -131,6 +135,7 @@ impl Report {
             compilation_skips: Vec::new(),
             partial: false,
             contested: Vec::new(),
+            pacing_guard: Guard::Clear,
             rebaselined: Vec::new(),
             timing: None,
             preflight_us: 0,
@@ -924,6 +929,7 @@ impl Runtime {
             return Ok(());
         }
         report.state = State::Contested;
+        report.pacing_guard = Guard::from_contention(&report.contested);
         let entries: Vec<_> = report
             .contested
             .iter()

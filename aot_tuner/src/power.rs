@@ -92,6 +92,9 @@ pub enum LimiterOwner {
     Gamescope,
     /// Driver-level low latency or anti-lag.
     DriverLowLatency,
+    /// The emulated console's own frame clock. It cannot be switched off from
+    /// outside, so it displaces every other limiter.
+    GuestRuntime,
 }
 
 impl LimiterOwner {
